@@ -53,14 +53,6 @@ interface Props {
   onCompleted?: (receipt?: Receipt) => void;
 }
 
-/** due array di ID sono equivalenti? */
-const sameIds = (a?: string[], b?: string[]): boolean => {
-  if (!a && !b) return true;
-  if (!a || !b) return false;
-  if (a.length !== b.length) return false;
-  return a.every((x, i) => x === b[i]);
-};
-
 export const PaymentModal: React.FC<Props> = ({
   open,
   onClose,
@@ -167,85 +159,66 @@ export const PaymentModal: React.FC<Props> = ({
     return map;
   }, [items, assigns, peopleCount]);
 
-  // ── sincronizza le quote con gli importi calcolati ──
-  //    (l-effetto scrive solo se qualcosa è cambiato davvero: nessun
-  //     re-render inutile della lista, nemmeno con 100 persone)
-  useEffect(() => {
-    if (!open) return;
-    setShares((prev) => {
-      let changed = prev.length !== peopleCount;
-      const next: PaymentSplitRecord[] = [];
+  // ── quote complete = stato dei pagamenti + importi derivati ──
+  //    ⚡ gli importi NON sono uno stato: si derivano dalla modalità attiva.
+  //    Così cambiare "Totale da dividere" non fa due render (una per lo
+  //    stato, una per la sincronizzazione): le 100 tile si ridisegnano una
+  //    volta sola e la lista resta coerente in ogni istante.
+  const effectiveShares = useMemo<PaymentSplitRecord[]>(() => {
+    const out: PaymentSplitRecord[] = [];
+    for (let i = 0; i < peopleCount; i++) {
+      const base = shares[i];
+      const amountDue = round2(shareAmounts[i] ?? 0);
+      const amountPaid = round2(base?.amountPaid || 0);
+      const ids = splitMode === 'articoli' ? assignedIds[i] : undefined;
+      const ratio =
+        splitMode === 'articoli'
+          ? undefined
+          : splitTotal > 0
+          ? round2((amountDue / splitTotal) * 100)
+          : 0;
 
-      for (let i = 0; i < peopleCount; i++) {
-        const old = prev[i];
-        const base: PaymentSplitRecord = old || {
-          id: `split_${i}`,
-          personLabel: `Persona ${i + 1}`,
-          amountDue: 0,
-          amountPaid: 0,
-          method: 'contanti',
-          changeReturned: 0,
-          isPaid: false,
-        };
-
-        const amountDue = round2(shareAmounts[i] ?? 0);
-        const amountPaid = round2(base.amountPaid || 0);
-        const isPaid =
-          amountDue > 0 ? amountPaid >= amountDue - 0.009 : amountPaid > 0;
-        const ids = splitMode === 'articoli' ? assignedIds[i] : undefined;
-        const ratio =
-          splitMode === 'articoli'
-            ? undefined
-            : splitTotal > 0
-            ? round2((amountDue / splitTotal) * 100)
-            : 0;
-
-        if (
-          !old ||
-          base.amountDue !== amountDue ||
-          base.isPaid !== isPaid ||
-          base.ratio !== ratio ||
-          !sameIds(base.assignedItems, ids)
-        ) {
-          changed = true;
-        }
-
-        next.push({
-          ...base,
-          amountDue,
-          amountPaid,
-          isPaid,
-          ratio,
-          assignedItems: ids,
-        });
-      }
-
-      return changed ? next : prev;
-    });
-  }, [open, peopleCount, shareAmounts, assignedIds, splitMode, splitTotal]);
+      out.push({
+        id: base?.id || `split_${i}`,
+        personLabel: base?.personLabel || `Persona ${i + 1}`,
+        amountDue,
+        amountPaid,
+        method: base?.method || 'contanti',
+        cashGiven: base?.cashGiven,
+        cardPaid: base?.cardPaid,
+        changeReturned: round2(base?.changeReturned || 0),
+        isPaid:
+          amountDue > 0 ? amountPaid >= amountDue - 0.009 : amountPaid > 0,
+        assignedItems: ids,
+        ratio,
+      });
+    }
+    return out;
+  }, [shares, shareAmounts, assignedIds, peopleCount, splitMode, splitTotal]);
 
   // ═══════════════════════════════════════════════════════════════════
   // 🎯 Bersaglio del pagamento
   // ═══════════════════════════════════════════════════════════════════
 
-  const currentShare = activeShare !== null ? shares[activeShare] ?? null : null;
+  const currentShare =
+    activeShare !== null ? effectiveShares[activeShare] ?? null : null;
 
   /** somma delle quote selezionate (pagamento "per conto di" più persone) */
   const selectedSum = round2(
     selectedShares.reduce((acc, i) => {
-      const s = shares[i];
+      const s = effectiveShares[i];
       if (!s) return acc;
       return acc + Math.max(0, round2(s.amountDue - s.amountPaid));
     }, 0)
   );
-  const selectedCount = selectedShares.filter((i) => !shares[i]?.isPaid).length;
+  const selectedCount = selectedShares.filter((i) => !effectiveShares[i]?.isPaid).length;
   /** totale in contante delle quote selezionate (per il resto) */
-  const selectedCash = selectedCashTotal(shares, selectedShares);
+  const selectedCash = selectedCashTotal(effectiveShares, selectedShares);
 
   const isSplitTarget = !!currentShare || selectedShares.length > 0;
   const targetIndexes = currentShare
     ? [activeShare as number]
-    : selectedShares.filter((i) => !shares[i]?.isPaid);
+    : selectedShares.filter((i) => !effectiveShares[i]?.isPaid);
 
   const targetAmount = currentShare
     ? round2(currentShare.amountDue - currentShare.amountPaid)
@@ -259,7 +232,7 @@ export const PaymentModal: React.FC<Props> = ({
 
   /** anteprima della ripartizione (serve per il contante e per il resto) */
   const previewGroups = isSplitTarget
-    ? groupAllocationsByMethod(allocatePayment(shares, targetIndexes, valueNum))
+    ? groupAllocationsByMethod(allocatePayment(effectiveShares, targetIndexes, valueNum))
     : [{ method, amount: valueNum, indexes: [] as number[] }];
 
   /** quanto del pagamento va in contante (il resto è carta) */
@@ -285,8 +258,9 @@ export const PaymentModal: React.FC<Props> = ({
     }
   }, [splitMode, mode, open]);
 
-  const paidShares = shares.filter((s) => s.isPaid).length;
-  const allSharesPaid = shares.length > 0 && shares.every((s) => s.isPaid);
+  const paidShares = effectiveShares.filter((s) => s.isPaid).length;
+  const allSharesPaid =
+    effectiveShares.length > 0 && effectiveShares.every((s) => s.isPaid);
 
   // ═══════════════════════════════════════════════════════════════════
   // 🎛️ Azioni della divisione
@@ -397,7 +371,7 @@ export const PaymentModal: React.FC<Props> = ({
     //     più pagamenti (uno per metodo) con il resto calcolato sul contante.
     // 👥 È una divisione del conto? (una quota attiva o più persone scelte)
     const allocations = isSplitTarget
-      ? allocatePayment(shares, targetIndexes, value)
+      ? allocatePayment(effectiveShares, targetIndexes, value)
       : [];
 
     if (isSplitTarget && !allocations.length) {
@@ -433,14 +407,17 @@ export const PaymentModal: React.FC<Props> = ({
           note ||
           (g.indexes.length > 1
             ? `Per conto di ${g.indexes
-                .map((i) => shares[i]?.personLabel)
+                .map((i) => effectiveShares[i]?.personLabel)
                 .filter(Boolean)
                 .join(', ')}`
             : undefined),
         splitLabel:
           g.indexes.length === 1
-            ? shares[g.indexes[0]]?.personLabel
-            : g.indexes.map((i) => shares[i]?.personLabel).filter(Boolean).join(' + '),
+            ? effectiveShares[g.indexes[0]]?.personLabel
+            : g.indexes
+                .map((i) => effectiveShares[i]?.personLabel)
+                .filter(Boolean)
+                .join(' + '),
       });
 
       if (!res.success) {
@@ -459,10 +436,11 @@ export const PaymentModal: React.FC<Props> = ({
         : lastMessage || 'Pagamento registrato.'
     );
 
-    // aggiorna le quote interessate
+    // aggiorna le quote interessate (lo stato tiene solo i pagamenti:
+    // gli importi restano derivati)
     if (allocations.length) {
-      setShares((prev) =>
-        prev.map((sh, i) => {
+      setShares(() =>
+        effectiveShares.map((sh, i) => {
           const alloc = allocations.find((a) => a.index === i);
           if (!alloc) return sh;
           const paid = round2(sh.amountPaid + alloc.amount);
@@ -521,7 +499,9 @@ export const PaymentModal: React.FC<Props> = ({
       cardAmount: 0,
       changeGiven: 0,
       splitDetails:
-        mode === 'diviso' && shares.some((s) => s.amountPaid > 0) ? shares : undefined,
+        mode === 'diviso' && effectiveShares.some((s) => s.amountPaid > 0)
+          ? effectiveShares
+          : undefined,
       notes: note || undefined,
     });
 
@@ -574,8 +554,10 @@ export const PaymentModal: React.FC<Props> = ({
       footer={
         <>
           {!isQuick && (
-            <div className="mr-auto flex items-center gap-2">
-              <span className="text-xs text-mist-500">Saldo dovuto</span>
+            <div className="mr-auto flex flex-col items-start gap-0.5 sm:flex-row sm:items-center sm:gap-2">
+              <span className="text-[10px] font-bold uppercase tracking-wide text-mist-500">
+                Saldo dovuto
+              </span>
               <Amount
                 value={due}
                 size="lg"
@@ -616,9 +598,9 @@ export const PaymentModal: React.FC<Props> = ({
           <div className="surface-raised p-3 text-center">
             <div className="section-title">Da incassare</div>
             <Amount value={targetAmount} size="md" className="mt-1 block" />
-            {mode === 'diviso' && shares.length > 0 && (
+            {mode === 'diviso' && effectiveShares.length > 0 && (
               <div className="mt-0.5 text-[10px] text-mist-500 tnum">
-                {paidShares}/{shares.length} quote saldate
+                {paidShares}/{effectiveShares.length} quote saldate
               </div>
             )}
           </div>
@@ -689,7 +671,7 @@ export const PaymentModal: React.FC<Props> = ({
             onModeChange={handleSplitModeChange}
             peopleCount={peopleCount}
             onPeopleCountChange={setPeopleCount}
-            shares={shares}
+            shares={effectiveShares}
             onSharesChange={setShares}
             selected={selectedShares}
             onSelectedChange={setSelectedShares}

@@ -343,30 +343,3 @@ export const Amount: React.FC<{
 // 🧭 Scheda di sezione con barra laterale colorata
 // ═══════════════════════════════════════════════════════════════════
 
-export const NavItem: React.FC<{
-  active: boolean;
-  onClick: () => void;
-  icon: React.ReactNode;
-  label: string;
-  badge?: number;
-}> = ({ active, onClick, icon, label, badge }) => (
-  <button
-    onClick={onClick}
-    className={`relative flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm
-                font-semibold transition-colors
-                ${active
-                  ? 'bg-brand-500/15 text-brand-300'
-                  : 'text-mist-300 hover:bg-ink-800 hover:text-mist-100'}`}
-  >
-    {active && (
-      <span className="absolute left-0 top-1/2 h-6 w-1 -translate-y-1/2 rounded-r-full bg-brand-400" />
-    )}
-    <span className={active ? 'text-brand-300' : 'text-mist-500'}>{icon}</span>
-    <span className="flex-1 text-left">{label}</span>
-    {badge !== undefined && badge > 0 && (
-      <span className="rounded-full bg-ink-700 px-2 py-0.5 text-[10px] font-bold text-mist-300">
-        {badge}
-      </span>
-    )}
-  </button>
-);

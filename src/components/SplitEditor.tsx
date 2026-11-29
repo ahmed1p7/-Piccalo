@@ -14,7 +14,7 @@
  *    ridisegna le 100 quote.
  */
 
-import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Banknote,
   Check,
@@ -56,6 +56,17 @@ const personChip = (index: number): string =>
 
 const clampPeople = (n: number): number =>
   Math.max(MIN_PEOPLE, Math.min(MAX_PEOPLE, Math.round(n) || MIN_PEOPLE));
+
+/** quota vuota (la lista delle quote cresce con il numero di persone) */
+const emptyShare = (index: number): PaymentSplitRecord => ({
+  id: `split_${index}`,
+  personLabel: `Persona ${index + 1}`,
+  amountDue: 0,
+  amountPaid: 0,
+  method: 'contanti',
+  changeReturned: 0,
+  isPaid: false,
+});
 
 export interface SplitEditorProps {
   /** totale del conto (tavolo) */
@@ -379,6 +390,101 @@ const PersonRow = memo(function PersonRow({
 // 🧱 Tile compatto (12+ persone)
 // ═══════════════════════════════════════════════════════════════════
 
+/**
+ * 🧱 Testa della tile (checkbox + badge numerato): non cambia quando
+ *    l'importo della quota cambia → resta ferma mentre si digita.
+ */
+const TileHead = memo(function TileHead({
+  index,
+  label,
+  checked,
+  done,
+  onToggleCheck,
+}: {
+  index: number;
+  label: string;
+  checked: boolean;
+  done: boolean;
+  onToggleCheck: (i: number) => void;
+}) {
+  return (
+    <div className="flex items-center gap-1.5">
+      {!done && (
+        <button
+          type="button"
+          aria-label={`Seleziona ${label}`}
+          onClick={() => onToggleCheck(index)}
+          className={`h-4 w-4 shrink-0 rounded border flex items-center justify-center transition ${
+            checked
+              ? 'bg-violet-400 border-violet-400 text-ink-950'
+              : 'border-ink-600 bg-ink-850 text-transparent hover:border-violet-400/60'
+          }`}
+        >
+          <Check className="w-3 h-3" strokeWidth={3} />
+        </button>
+      )}
+      <span
+        className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md border text-[10px] font-bold tnum ${personChip(
+          index
+        )}`}
+        title={label}
+      >
+        {index + 1}
+      </span>
+      {done && <Check className="w-3.5 h-3.5 text-mint-400 shrink-0" />}
+    </div>
+  );
+});
+
+/** 💳 Metodo di pagamento della tile (icona che cambia) */
+const TileMethod = memo(function TileMethod({
+  index,
+  label,
+  method,
+  onToggleMethod,
+}: {
+  index: number;
+  label: string;
+  method: 'contanti' | 'carta';
+  onToggleMethod: (i: number, m: 'contanti' | 'carta') => void;
+}) {
+  return (
+    <div className="mt-1 flex items-center gap-1">
+      <button
+        type="button"
+        title={
+          method === 'contanti'
+            ? `Contanti · cambia metodo di ${label}`
+            : `Carta · cambia metodo di ${label}`
+        }
+        aria-label={`Cambia metodo di pagamento di ${label}`}
+        onClick={() =>
+          onToggleMethod(index, method === 'contanti' ? 'carta' : 'contanti')
+        }
+        className={`flex h-6 w-6 items-center justify-center rounded-md border transition ${
+          method === 'contanti'
+            ? 'bg-mint-600/20 text-mint-400 border-mint-400/40'
+            : 'bg-brand-500/20 text-brand-300 border-brand-500/40'
+        }`}
+      >
+        {method === 'contanti' ? (
+          <Banknote className="w-3.5 h-3.5" />
+        ) : (
+          <CreditCard className="w-3.5 h-3.5" />
+        )}
+      </button>
+      <span className="text-[9px] font-bold uppercase tracking-wide text-mist-500">
+        {method === 'contanti' ? 'contanti' : 'carta'}
+      </span>
+    </div>
+  );
+});
+
+/**
+ * 🧱 Tile compatto (12+ persone).
+ * ⚡ La testa e il metodo sono componenti `memo` separati: cambiando il
+ *    totale da dividere si ridisegna solo l'importo, non tutta la tile.
+ */
 const CompactTile = memo(function CompactTile({
   share,
   index,
@@ -408,31 +514,13 @@ const CompactTile = memo(function CompactTile({
           : 'border-ink-700 bg-ink-900'
       }`}
     >
-      <div className="flex items-center gap-1.5">
-        {!done && (
-          <button
-            type="button"
-            aria-label={`Seleziona ${share.personLabel}`}
-            onClick={() => onToggleCheck(index)}
-            className={`h-4 w-4 shrink-0 rounded border flex items-center justify-center transition ${
-              checked
-                ? 'bg-violet-400 border-violet-400 text-ink-950'
-                : 'border-ink-600 bg-ink-850 text-transparent hover:border-violet-400/60'
-            }`}
-          >
-            <Check className="w-3 h-3" strokeWidth={3} />
-          </button>
-        )}
-        <span
-          className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md border text-[10px] font-bold tnum ${personChip(
-            index
-          )}`}
-          title={share.personLabel}
-        >
-          {index + 1}
-        </span>
-        {done && <Check className="w-3.5 h-3.5 text-mint-400 shrink-0" />}
-      </div>
+      <TileHead
+        index={index}
+        label={share.personLabel}
+        checked={checked}
+        done={done}
+        onToggleCheck={onToggleCheck}
+      />
 
       <button
         type="button"
@@ -448,34 +536,12 @@ const CompactTile = memo(function CompactTile({
       </button>
 
       {!done && (
-        <div className="mt-1 flex items-center gap-1">
-          <button
-            type="button"
-            title={
-              method === 'contanti'
-                ? `Contanti · cambia metodo di ${share.personLabel}`
-                : `Carta · cambia metodo di ${share.personLabel}`
-            }
-            aria-label={`Cambia metodo di pagamento di ${share.personLabel}`}
-            onClick={() =>
-              onToggleMethod(index, method === 'contanti' ? 'carta' : 'contanti')
-            }
-            className={`flex h-6 w-6 items-center justify-center rounded-md border transition ${
-              method === 'contanti'
-                ? 'bg-mint-600/20 text-mint-400 border-mint-400/40'
-                : 'bg-brand-500/20 text-brand-300 border-brand-500/40'
-            }`}
-          >
-            {method === 'contanti' ? (
-              <Banknote className="w-3.5 h-3.5" />
-            ) : (
-              <CreditCard className="w-3.5 h-3.5" />
-            )}
-          </button>
-          <span className="text-[9px] font-bold uppercase tracking-wide text-mist-500">
-            {method === 'contanti' ? 'contanti' : 'carta'}
-          </span>
-        </div>
+        <TileMethod
+          index={index}
+          label={share.personLabel}
+          method={method}
+          onToggleMethod={onToggleMethod}
+        />
       )}
     </div>
   );
@@ -834,7 +900,7 @@ const AmountPanel = memo(function AmountPanel({
 // 🧩 Componente principale
 // ═══════════════════════════════════════════════════════════════════
 
-export const SplitEditor: React.FC<SplitEditorProps> = ({
+const SplitEditorView: React.FC<SplitEditorProps> = ({
   due,
   total,
   items,
@@ -874,36 +940,56 @@ export const SplitEditor: React.FC<SplitEditorProps> = ({
   );
 
   // ── gestione delle persone ──
-  // ⚠️ si usa sempre l'updater funzionale: due tocchi ravvicinati
-  //    (selezione multipla) non devono perdersi l'ultimo cambiamento.
-  const toggleCheck = (i: number) => {
-    onSelectedChange((prev) =>
-      prev.includes(i) ? prev.filter((x) => x !== i) : [...prev, i]
-    );
-    if (activeShare !== null) onActiveShareChange(null);
-  };
+  // ⚠️ due avvertenze:
+  //   1) si usa sempre l'updater funzionale: due tocchi ravvicinati
+  //      (selezione multipla) non devono perdersi l'ultimo cambiamento;
+  //   2) le callback sono stabili (useCallback): senza questo i `memo`
+  //      delle 100 tile non scattano e ogni digitazione ridisegna tutto.
+  const toggleCheck = useCallback(
+    (i: number) => {
+      onSelectedChange((prev) =>
+        prev.includes(i) ? prev.filter((x) => x !== i) : [...prev, i]
+      );
+      if (activeShare !== null) onActiveShareChange(null);
+    },
+    [onSelectedChange, onActiveShareChange, activeShare]
+  );
 
-  const toggleMethod = (i: number, m: 'contanti' | 'carta') => {
-    onSharesChange((prev) =>
-      prev.map((s, k) => (k === i ? { ...s, method: m } : s))
-    );
-  };
+  const toggleMethod = useCallback(
+    (i: number, m: 'contanti' | 'carta') => {
+      onSharesChange((prev) => {
+        // la lista delle quote può essere più corta (cresce con le persone):
+        // si riempie fino all'indice richiesto
+        const next = [...prev];
+        for (let k = prev.length; k <= i; k++) next.push(emptyShare(k));
+        next[i] = { ...next[i], method: m };
+        return next;
+      });
+    },
+    [onSharesChange]
+  );
 
-  const payPerson = (i: number) => {
-    if (activeShare === i) {
-      onActiveShareChange(null);
-      return;
-    }
-    onSelectedChange([]);
-    onActiveShareChange(i);
-  };
+  const payPerson = useCallback(
+    (i: number) => {
+      if (activeShare === i) {
+        onActiveShareChange(null);
+        return;
+      }
+      onSelectedChange([]);
+      onActiveShareChange(i);
+    },
+    [activeShare, onActiveShareChange, onSelectedChange]
+  );
 
   // ── assegnazione degli articoli ──
-  const assignItem = (itemId: string, person: number) => {
-    onAssignsChange((prev) => ({ ...prev, [itemId]: person }));
-  };
+  const assignItem = useCallback(
+    (itemId: string, person: number) => {
+      onAssignsChange((prev) => ({ ...prev, [itemId]: person }));
+    },
+    [onAssignsChange]
+  );
 
-  const autoAssign = () => {
+  const autoAssign = useCallback(() => {
     if (items.length === 0) return;
     // carico equilibrato: ogni articolo va alla persona con il totale più basso
     onAssignsChange((prev) => {
@@ -931,7 +1017,7 @@ export const SplitEditor: React.FC<SplitEditorProps> = ({
       }
       return next;
     });
-  };
+  }, [items, peopleCount, onAssignsChange]);
 
   // ── riepilogo delle quote ──
   const paidShares = shares.filter((s) => s.isPaid).length;
@@ -1069,3 +1155,9 @@ export const SplitEditor: React.FC<SplitEditorProps> = ({
     </div>
   );
 };
+
+/**
+ * 🧠 Memoizzato: digitare nel modulo di pagamento (contante ricevuto,
+ *    nota…) NON ridisegna le 100 quote del conto.
+ */
+export const SplitEditor = React.memo(SplitEditorView);

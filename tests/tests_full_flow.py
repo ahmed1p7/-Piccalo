@@ -133,6 +133,9 @@ async def main():
         await page.screenshot(path=f"{OUT}/50-dashboard-vuota.png")
 
         # ── 3. Creazione dipendente ──
+        # dalla 1.7.0 "Personale" sta nel foglio "Altro"
+        await page.locator("button:has-text('Altro'):visible").first.click()
+        await page.wait_for_timeout(900)
         await page.locator("button:has-text('Personale'):visible").first.click()
         await page.wait_for_timeout(1500)
         body = await page.inner_text("body")
@@ -218,7 +221,7 @@ async def main():
         # paga Persona 2 con carta
         await click_exact(page, 'Paga', 0)
         await page.wait_for_timeout(700)
-        await click_exact(page, 'Carta')
+        await click_exact(page, 'CARTA')
         await page.wait_for_timeout(400)
         await click_exact(page, 'Registra pagamento Persona 2')
         await page.wait_for_timeout(1200)

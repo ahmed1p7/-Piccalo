@@ -125,7 +125,19 @@ async def main():
         await A.wait_for_timeout(2000)
 
         # A crea un dipendente
-        await A.locator("button:has-text('Personale'):visible").first.click()
+        # dalla 1.7.0 "Personale" sta nel foglio "Altro"
+        await A.evaluate("""() => {
+            const navs=[...document.querySelectorAll('nav')];
+            for (const nav of navs.reverse()) {
+                const b=[...nav.querySelectorAll('button')].find(x=>/Altro/i.test(x.innerText)&&x.offsetParent!==null);
+                if(b){b.click();return;}
+            }
+        }""")
+        await A.wait_for_timeout(1200)
+        await A.evaluate("""() => {
+            const b=[...document.querySelectorAll('button')].find(x=>x.innerText.trim().startsWith('Personale')&&x.offsetParent!==null);
+            if(b) b.click();
+        }""")
         await A.wait_for_timeout(1200)
         await A.click("button:has-text('Nuovo dipendente')")
         await A.wait_for_timeout(900)
@@ -182,7 +194,12 @@ async def main():
         # ══ A modifica → B riceve in tempo reale ══
         await A.locator("button:has-text('Magazzino'):visible").first.click()
         await A.wait_for_timeout(1000)
-        await A.click("button:has-text('Nuovo Articolo')")
+        # nella 1.7.0 ci sono piu' pulsanti "Nuovo Articolo": clicca quello visibile
+        await A.evaluate("""() => {
+            const b=[...document.querySelectorAll('button')]
+                .find(x=>/Nuovo Articolo/i.test(x.innerText)&&x.offsetParent!==null);
+            if(b) b.click();
+        }""")
         await A.wait_for_timeout(1200)
         await A.fill(
             "input[placeholder*='Farina Caputo']",

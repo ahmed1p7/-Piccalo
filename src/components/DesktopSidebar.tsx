@@ -156,14 +156,4 @@ export const DesktopSidebar: React.FC<{
 };
 
 /** Icone usate anche nella barra inferiore mobile: esportate per riuso. */
-export const SIDEBAR_ICONS = {
-  Home,
-  Grid,
-  CreditCard,
-  Package,
-  ChefHat,
-  BarChart3,
-  Users,
-};
-
 export default DesktopSidebar;
