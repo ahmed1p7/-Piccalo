@@ -1,4 +1,12 @@
-import React, { createContext, useContext, useEffect, useState, useRef } from 'react';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  useRef,
+} from 'react';
 import {
   INITIAL_INVENTORY,
   INITIAL_PROFILE,
@@ -6,6 +14,8 @@ import {
   INITIAL_USERS,
 } from '../data/initialData';
 import {
+  CatalogEntry,
+  Depot,
   InventoryItem,
   InventoryLog,
   OrderItem,
@@ -38,6 +48,12 @@ import {
   stripLegacyDemoUsersSafely,
 } from '../sync/legacyData';
 import { isValidRid } from '../utils/identity';
+import {
+  defaultDepot,
+  getStockStatus,
+  splitByDepot,
+  summarizeStock,
+} from '../utils/stock';
 
 export type ActiveView =
   | 'home'
@@ -59,7 +75,6 @@ interface AppContextType {
   profile: RestaurantProfile;
   activeView: ActiveView;
   selectedTableForCheckout: RestaurantTable | null;
-  lowStockItems: InventoryItem[];
   wifiConnected: boolean;
   syncDevicesCount: number;
   /** 'disconnected' | 'connecting' | 'connected' | 'error' */
@@ -92,6 +107,17 @@ interface AppContextType {
   addOrderItemToTable: (
     tableId: string,
     item: Omit<OrderItem, 'id' | 'status' | 'addedAt'>
+  ) => void;
+  /**
+   * 🧾 Salva le voci del conto di un tavolo (la base del conto è la lista
+   *    delle voci: così "Dividi il conto → per articolo" funziona davvero).
+   *    Con `recalcTotal !== false` l'importo del tavolo viene ricalcolato
+   *    come somma delle voci.
+   */
+  setTableOrderItems: (
+    tableId: string,
+    items: OrderItem[],
+    recalcTotal?: boolean
   ) => void;
   updateOrderItemStatus: (tableId: string, itemId: string, status: OrderItemStatus) => void;
   removeOrderItemFromTable: (tableId: string, itemId: string) => void;
@@ -156,6 +182,24 @@ interface AppContextType {
   pushAllToCloud: () => Promise<boolean>;
   /** 🧹 rimuove i vecchi dati DEMO dal cloud */
   cleanCloudDemo: () => Promise<number>;
+
+  // ═══════════════════════════════════════════════════════════════════
+  // 📦 Scorte (dal 1.7.0: due magazzini separati bar / cucina)
+  // ═══════════════════════════════════════════════════════════════════
+  /** 🔴 prodotti esauriti (2° livello di allerta) */
+  criticalStockItems: InventoryItem[];
+  /** 🟠 prodotti in esaurimento (1° livello di allerta) */
+  lowStockItems: InventoryItem[];
+  /** 🏪 articoli divisi per magazzino */
+  stockByDepot: Record<Depot, InventoryItem[]>;
+  /** 📊 riepilogo scorte del magazzino bar */
+  barStockSummary: { total: number; low: number; out: number; value: number };
+  /** 📊 riepilogo scorte del magazzino cucina */
+  cucinaStockSummary: { total: number; low: number; out: number; value: number };
+  /** 🛒 scalare la quantità quando un prodotto viene venduto */
+  consumeProduct: (itemId: string, quantity: number, reason?: string) => void;
+  /** 📥 importa il catalogo prodotti (dal PDF): restituisce quanti articoli sono stati aggiunti */
+  importCatalog: (entries: CatalogEntry[]) => number;
   /** salta l'attesa del cloud (tastiera "Continua senza sincronizzazione") */
   skipBootstrap: () => void;
   resetTodayTransactions: () => { deletedReceipts: number; resetTables: number };
@@ -207,7 +251,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       STORAGE_KEYS.INVENTORY,
       INITIAL_INVENTORY
     );
-    return Array.isArray(value) ? value : INITIAL_INVENTORY;
+    const list = Array.isArray(value) ? value : INITIAL_INVENTORY;
+    // 🏪 Migrazione 1.7.0: i prodotti esistenti senza "depot" vengono
+    //    assegnati al magazzino giusto (bar / cucina) in base alla categoria.
+    return list.map((item) => ({
+      ...item,
+      depot: defaultDepot(item),
+    }));
   });
 
   const [inventoryLogs, setInventoryLogs] = useState<InventoryLog[]>(() => {
@@ -235,6 +285,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const { value } = readWithBackup<Receipt[]>(STORAGE_KEYS.RECEIPTS, []);
     return Array.isArray(value) ? value : [];
   });
+
+  // 🔢 Ultimo numero di scontrino emesso (monotono, mai riutilizzato)
+  const receiptSeqRef = useRef<number>(0);
 
   const [profile, setProfile] = useState<RestaurantProfile>(() => {
     const { value } = readWithBackup<RestaurantProfile>(
@@ -713,9 +766,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setNeedsSetup(users.length === 0);
   }, [users, bootstrapDone]);
 
-  const lowStockItems = inventory.filter(
-    (item) => item.currentQuantity <= item.minThreshold
+  // 🔔 Scorte: due livelli di allerta (in esaurimento / esaurito)
+  const lowStockItems = useMemo(
+    () => inventory.filter((i) => getStockStatus(i).status === 'quasi_finito'),
+    [inventory]
   );
+  const criticalStockItems = useMemo(
+    () => inventory.filter((i) => getStockStatus(i).status === 'esaurito'),
+    [inventory]
+  );
+  /** articoli da riordinare (esauriti + sotto soglia), per magazzino */
+  const stockByDepot = useMemo(() => splitByDepot(inventory), [inventory]);
+  const barStockSummary = useMemo(
+    () => summarizeStock(stockByDepot.bar),
+    [stockByDepot]
+  );
+  const cucinaStockSummary = useMemo(
+    () => summarizeStock(stockByDepot.cucina),
+    [stockByDepot]
+  );
+
 
   // Connessione / disconnessione dalla sincronizzazione cloud
   const toggleWifi = () => {
@@ -931,6 +1001,59 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
   };
 
+  /**
+   * 🛒 Consumo di magazzino: quando un prodotto viene venduto la
+   * quantità scende e il movimento finisce nel registro (altrimenti le
+   * scorte non scendono mai e gli allerti non hanno senso).
+   */
+  const consumeProduct = (
+    itemId: string,
+    quantity: number,
+    reason = 'Vendita al banco'
+  ) => {
+    const delta = -(Math.abs(Number(quantity) || 0));
+    if (!delta) return;
+    adjustQuantity(itemId, delta, reason);
+  };
+
+  /**
+   * 📥 Importa un catalogo di prodotti (generato dal PDF del ristorante).
+   *    Non sovrascrive nulla: gli articoli già presenti vengono lasciati
+   *    intatti, quelli nuovi vengono aggiunti al magazzino giusto.
+   */
+  const importCatalog = (entries: CatalogEntry[]): number => {
+    const existing = new Set(inventory.map((i) => i.name.trim().toLowerCase()));
+    const toAdd: InventoryItem[] = [];
+
+    for (const e of entries) {
+      const name = (e.name || '').trim();
+      if (!name) continue;
+      const key = name.toLowerCase();
+      if (existing.has(key)) continue;
+      existing.add(key);
+      toAdd.push({
+        id: `inv_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        name,
+        type: e.type || 'materiale',
+        category: e.category || 'altro',
+        depot: e.depot === 'cucina' ? 'cucina' : 'bar',
+        currentQuantity: Number(e.quantity) || 0,
+        minThreshold: Number(e.minThreshold) || 0,
+        criticalThreshold: Number(e.criticalThreshold) || 0,
+        orderQuantity: e.orderQuantity,
+        unit: e.unit || 'pz',
+        supplier: e.supplier || 'Da catalogare',
+        costPrice: e.costPrice,
+        sellPrice: e.sellPrice,
+      });
+    }
+
+    if (toAdd.length > 0) {
+      setInventory((prev) => [...prev, ...toAdd]);
+    }
+    return toAdd.length;
+  };
+
   const performPhysicalInventoryCount = (
     countedMap: Record<string, number>,
     notes: string
@@ -1054,6 +1177,40 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
   };
 
+  /**
+   * 🧾 Salva le voci del conto e (opzionalmente) ricalcola l'importo.
+   *    Un unico modello: la lista delle voci È il conto.
+   */
+  const setTableOrderItems = (
+    tableId: string,
+    items: OrderItem[],
+    recalcTotal: boolean = true
+  ) => {
+    setTables((prev) =>
+      prev.map((tbl) => {
+        if (tbl.id !== tableId) return tbl;
+        const next = [...items];
+        const total = recalcTotal
+          ? Number(
+              next
+                .reduce((sum, i) => sum + (Number(i.price) || 0) * (Number(i.quantity) || 0), 0)
+                .toFixed(2)
+            )
+          : tbl.billAmount || 0;
+        return {
+          ...tbl,
+          currentOrderItems: next,
+          billAmount: total,
+          status: total > 0 && tbl.status === 'libero' ? 'occupato' : tbl.status,
+          openedAt:
+            total > 0 && !tbl.openedAt
+              ? new Date().toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' })
+              : tbl.openedAt,
+        };
+      })
+    );
+  };
+
   const addOrderItemToTable = (
     tableId: string,
     item: Omit<OrderItem, 'id' | 'status' | 'addedAt'>
@@ -1072,10 +1229,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       prev.map((tbl) => {
         if (tbl.id === tableId) {
           const items = tbl.currentOrderItems || [];
+          const next = [...items, newItem];
+          const total = Number(
+            next
+              .reduce((sum, i) => sum + (Number(i.price) || 0) * (Number(i.quantity) || 0), 0)
+              .toFixed(2)
+          );
           return {
             ...tbl,
             status: tbl.status === 'libero' ? 'occupato' : tbl.status,
-            currentOrderItems: [...items, newItem],
+            currentOrderItems: next,
+            billAmount: total,
+            openedAt:
+              !tbl.openedAt
+                ? new Date().toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' })
+                : tbl.openedAt,
           };
         }
         return tbl;
@@ -1109,9 +1277,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       prev.map((tbl) => {
         if (tbl.id === tableId) {
           const items = tbl.currentOrderItems || [];
+          const next = items.filter((i) => i.id !== itemId);
+          const total = Number(
+            next
+              .reduce((sum, i) => sum + (Number(i.price) || 0) * (Number(i.quantity) || 0), 0)
+              .toFixed(2)
+          );
           return {
             ...tbl,
-            currentOrderItems: items.filter((i) => i.id !== itemId),
+            currentOrderItems: next,
+            billAmount: total,
           };
         }
         return tbl;
@@ -1235,7 +1410,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     splitDetails?: PaymentSplitRecord[];
     notes?: string;
   }): Receipt => {
-    const receiptNum = `SCONTR-${String(receipts.length + 1).padStart(3, '0')}`;
+    // 🔢 Numero scontrino MONOTONICO: non si basa più su receipts.length
+    //    (dopo "Azzera giornata" i numeri si ripetevano).
+    let maxSeq = 0;
+    for (const r of receipts) {
+      const m = /(\d+)\s*$/.exec(r.receiptNumber || '');
+      if (m) maxSeq = Math.max(maxSeq, parseInt(m[1], 10) || 0);
+    }
+    const seq = Math.max(maxSeq + 1, receiptSeqRef.current + 1);
+    receiptSeqRef.current = seq;
+    const receiptNum = `SCONTR-${String(seq).padStart(3, '0')}`;
 
     // 🧾 I pagamenti registrati sul tavolo confluiscono nello scontrino:
     //    così lo scontrino mostra ogni operazione (carta + contanti + ...)
@@ -1270,6 +1454,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ? 'carta'
         : 'contanti';
 
+    // 🛒 Scatta dal magazzino i prodotti venduti (i "prodotto" con productId):
+    //    senza questo le giacenze non scendono mai e gli allerti sono falsi.
+    try {
+      for (const item of params.items || []) {
+        if (!item?.productId) continue;
+        const qty = Number(item.quantity) || 0;
+        if (qty > 0) consumeProduct(item.productId, qty, `Vendita · ${item.name}`);
+      }
+    } catch (e) {
+      console.warn('⚠️ consumo magazzino non riuscito:', e);
+    }
+
     const newReceipt: Receipt = {
       id: `rec_${Date.now()}`,
       receiptNumber: receiptNum,
@@ -1294,17 +1490,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (params.tableId) {
       freeTable(params.tableId);
     }
-
-    // Auto deduct inventory for products sold if matching
-    params.items.forEach((ordItem) => {
-      if (ordItem.productId) {
-        adjustQuantity(
-          ordItem.productId,
-          -ordItem.quantity,
-          `Vendita cassa ${receiptNum}`
-        );
-      }
-    });
 
     return newReceipt;
   };
@@ -1637,6 +1822,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         updateTableBillAmount,
         openTable,
         addOrderItemToTable,
+        setTableOrderItems,
         updateOrderItemStatus,
         removeOrderItemFromTable,
         setTableStatus,
@@ -1663,6 +1849,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         restoreFromBackup,
         pushAllToCloud,
         cleanCloudDemo,
+        criticalStockItems,
+        stockByDepot,
+        barStockSummary,
+        cucinaStockSummary,
+        consumeProduct,
+        importCatalog,
         skipBootstrap,
         updateProfile,
       }}

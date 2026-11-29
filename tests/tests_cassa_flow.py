@@ -19,7 +19,19 @@ HOST = "http://127.0.0.1:9000"
 NS = "?ns=demo-sea-pos-default-rtdb"
 BASE = "http://127.0.0.1:4176/"
 OUT = "/workspace/output/shots"
-CHROME = "/root/.cache/ms-playwright/chromium-1243/chrome-linux/chrome"
+def _find_chrome():
+    """Il percorso di Chromium cambia tra le versioni di Playwright."""
+    import glob
+    import os
+    candidates = sorted(glob.glob("/root/.cache/ms-playwright/chromium-*/chrome-linux*/chrome"))
+    candidates += ["/usr/local/bin/chromium", "/usr/bin/chromium", "/usr/local/bin/google-chrome"]
+    for c in candidates:
+        if os.path.exists(c):
+            return c
+    raise RuntimeError("Chromium non trovato")
+
+
+CHROME = _find_chrome()
 
 results = []
 
@@ -140,19 +152,25 @@ def main():
         # ── 1) apri la cassa ──
         click_text(page, "Cassa")
         body = page.inner_text("body")
-        check("la cassa si apre", "Punto Cassa" in body)
+        check("la cassa si apre", "Voci del conto" in body, body[:120].replace("\n", " | "))
         check("nessun errore JS all'apertura", not errors, errors[:1])
 
         # ── 2) vendita rapida con importo manuale ──
-        manual = page.locator("input").filter(has_text="").all()
-        # trova il campo importo manuale (placeholder con "Totale" o label)
-        # il campo importo manuale è quello con la classe text-3xl (il più grande)
-        total_field = page.locator("input[class*='text-3xl']").first
+        # (1.7.0: il conto è una LISTA di voci; l'importo libero diventa
+        #  una riga "Consumo libero" aggiunta con il bottone "Aggiungi")
+        total_field = page.locator("input[placeholder='0.00']").first
         total_field.fill("30")
         total_field.dispatch_event("input")
-        page.wait_for_timeout(600)
+        page.wait_for_timeout(500)
+        page.evaluate("""() => {
+            const b=[...document.querySelectorAll('button')]
+                .find(x=>x.innerText.trim()==='Aggiungi'&&x.offsetParent);
+            b&&b.click();
+        }""")
+        page.wait_for_timeout(800)
         body = page.inner_text("body")
-        check("il totale manuale viene accettato", "30" in body)
+        check("il totale manuale viene accettato", "30" in body, body[:150].replace("\n", " | "))
+        check("la voce manuale compare nel conto", "Consumo libero" in body, body[:200].replace("\n", " | "))
 
         # clicca "Incassa"
         click_text(page, "Incassa")

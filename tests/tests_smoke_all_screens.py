@@ -14,7 +14,19 @@ HOST = "http://127.0.0.1:9000"
 NS = "?ns=demo-sea-pos-default-rtdb"
 BASE = "http://127.0.0.1:4176/"
 OUT = "/workspace/output/shots"
-CHROME = "/root/.cache/ms-playwright/chromium-1243/chrome-linux/chrome"
+def _find_chrome():
+    """Il percorso di Chromium cambia tra le versioni di Playwright."""
+    import glob
+    import os
+    candidates = sorted(glob.glob("/root/.cache/ms-playwright/chromium-*/chrome-linux*/chrome"))
+    candidates += ["/usr/local/bin/chromium", "/usr/bin/chromium", "/usr/local/bin/google-chrome"]
+    for c in candidates:
+        if os.path.exists(c):
+            return c
+    raise RuntimeError("Chromium non trovato")
+
+
+CHROME = _find_chrome()
 
 results = []
 
@@ -31,7 +43,11 @@ def put(path, data):
 
 
 def click_nav(page, label):
-    """Clicca la voce nella barra di navigazione inferiore (mobile)."""
+    """Clicca una voce della navigazione.
+
+    Nella 1.7.0 la barra mobile ha 4 voci + "Altro": le schermate
+    secondarie (Report, Personale, Cucina...) si aprono dal foglio "Altro".
+    """
     found = page.evaluate(
         """(label) => {
             const navs = [...document.querySelectorAll('nav')];
@@ -48,9 +64,33 @@ def click_nav(page, label):
         }""",
         label,
     )
+    if not found:
+        # prova dal foglio "Altro"
+        page.evaluate(
+            """() => {
+                const navs=[...document.querySelectorAll('nav')];
+                for (const nav of navs.reverse()) {
+                    const b=[...nav.querySelectorAll('button')]
+                        .find(x=>/Altro/i.test(x.innerText)&&x.offsetParent!==null);
+                    if (b) { b.click(); return; }
+                }
+            }"""
+        )
+        page.wait_for_timeout(900)
+        found = page.evaluate(
+            """(label) => {
+                const b=[...document.querySelectorAll('button')]
+                    .find(x=>x.innerText.trim().toLowerCase().includes(label.toLowerCase())
+                           && x.offsetParent!==null);
+                if (!b) return null;
+                const txt=b.innerText.trim().split('\\n').join('/');
+                b.click();
+                return txt;
+            }""",
+            label,
+        )
     page.wait_for_timeout(1100)
     return found
-
 
 def wipe_emulator():
     """Svuota l'emulatore Realtime Database (dati di test precedenti)."""
@@ -144,13 +184,13 @@ def main():
 
         # ── ogni schermata ──
         for label, marker in [
-            ("Home", "Pannello di controllo"),
-            ("Tavoli", "TAVOLI"),
-            ("Cassa", "Punto Cassa"),
+            ("Home", "Bentornato"),
+            ("Tavoli", "Tavoli"),
+            ("Cassa", "Voci del conto"),
             ("Magazzino", "Magazzino"),
             ("Cucina", "Cucina"),
             ("Report", "Report"),
-            ("Personale", "Permessi"),
+            ("Personale", "Personale"),
         ]:
             before = len(errors)
             nav_hit = click_nav(page, label)

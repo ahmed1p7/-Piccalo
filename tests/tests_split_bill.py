@@ -20,7 +20,19 @@ import urllib.request
 
 from playwright.sync_api import sync_playwright
 
-CHROME = "/root/.cache/ms-playwright/chromium-1243/chrome-linux/chrome"
+def _find_chrome():
+    """Il percorso di Chromium cambia tra le versioni di Playwright."""
+    import glob
+    import os
+    candidates = sorted(glob.glob("/root/.cache/ms-playwright/chromium-*/chrome-linux*/chrome"))
+    candidates += ["/usr/local/bin/chromium", "/usr/bin/chromium", "/usr/local/bin/google-chrome"]
+    for c in candidates:
+        if os.path.exists(c):
+            return c
+    raise RuntimeError("Chromium non trovato")
+
+
+CHROME = _find_chrome()
 BASE = "http://127.0.0.1:4176/"
 HOST = "http://127.0.0.1:9000"
 NS = "?ns=demo-sea-pos-default-rtdb"
@@ -198,11 +210,14 @@ def main():
         page.wait_for_timeout(800)
 
         # ── 4) pagamento per conto di 2 persone ──
-        page.evaluate("""() => {
-            const boxes=[...document.querySelectorAll('button[aria-label^="Seleziona"]')].filter(b=>b.offsetParent);
-            boxes.slice(0,2).forEach(b=>b.click());
-        }""")
-        page.wait_for_timeout(900)
+        # clicca le spunte una alla volta (React aggiorna la lista a ogni click)
+        for i in range(2):
+            page.evaluate("""(idx) => {
+                const boxes=[...document.querySelectorAll('button[aria-label^="Seleziona"]')].filter(b=>b.offsetParent);
+                if (boxes[idx]) boxes[idx].click();
+            }""", i)
+            page.wait_for_timeout(700)
+        page.wait_for_timeout(600)
         body = page.inner_text("body")
         check("compare il pulsante 'Paga per conto di'", "Paga per conto di" in body, body[:300].replace("\n", " | "))
 

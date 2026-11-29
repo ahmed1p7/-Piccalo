@@ -15,6 +15,18 @@ import urllib.request
 import asyncio, sys, urllib.request
 from playwright.async_api import async_playwright
 
+def _find_chrome():
+    """Il percorso di Chromium cambia tra le versioni di Playwright."""
+    import glob as _glob
+    import os as _os
+    candidates = sorted(_glob.glob("/root/.cache/ms-playwright/chromium-*/chrome-linux*/chrome"))
+    candidates += ["/usr/local/bin/chromium", "/usr/bin/chromium", "/usr/local/bin/google-chrome"]
+    for c in candidates:
+        if _os.path.exists(c):
+            return c
+    raise RuntimeError("Chromium non trovato")
+
+
 # svuota il database dell'emulatore prima di iniziare
 try:
     req = urllib.request.Request(
@@ -83,7 +95,7 @@ async def main():
     wipe_emulator()
     async with async_playwright() as p:
         browser = await p.chromium.launch(
-            executable_path="/root/.cache/ms-playwright/chromium-1243/chrome-linux/chrome",
+            executable_path=_find_chrome(),
             args=["--no-sandbox", "--disable-dev-shm-usage"])
 
         # ══ TELEFONO A: primo avvio, crea il ristorante ══

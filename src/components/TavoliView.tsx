@@ -14,6 +14,7 @@ import { useApp } from '../context/AppContext';
 import { PaymentModal } from './PaymentModal';
 import {
   CreditCard,
+  EllipsisVertical,
   Grid,
   PenLine,
   Plus,
@@ -130,6 +131,7 @@ export const TavoliView: React.FC = () => {
   const [newAmountInput, setNewAmountInput] = useState<string>('');
   const [isEditTableDetailsOpen, setIsEditTableDetailsOpen] = useState<RestaurantTable | null>(null);
   const [paymentTable, setPaymentTable] = useState<RestaurantTable | null>(null);
+  const [menuTable, setMenuTable] = useState<RestaurantTable | null>(null);
 
   // ── Filtro attivo ──
   const [filter, setFilter] = useState<FilterId>('tutti');
@@ -551,7 +553,7 @@ export const TavoliView: React.FC = () => {
                     className="absolute inset-0 rounded-2xl transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/50"
                   />
 
-                  {/* Azioni rapide (sopra la sovrapposizione) */}
+                  {/* Azioni rapide (sopra la sovrapposizione) — poche, le essenziali */}
                   <div className="relative z-10 flex items-center gap-1.5 border-t border-ink-700 bg-ink-900/40 px-3 py-2">
                     <IconAction
                       title="Incassa"
@@ -561,36 +563,23 @@ export const TavoliView: React.FC = () => {
                       <CreditCard className="w-4 h-4" />
                     </IconAction>
                     <IconAction
+                      title="Aggiungi prodotti al conto"
+                      onClick={() => handleSendToCassa(t)}
+                    >
+                      <Plus className="w-4 h-4" />
+                    </IconAction>
+                    <IconAction
                       title="Modifica importo"
                       onClick={() => handleOpenEditAmount(t)}
                     >
                       <PenLine className="w-4 h-4" />
                     </IconAction>
                     <IconAction
-                      title="Modifica dettagli"
-                      onClick={() => setIsEditTableDetailsOpen(t)}
-                    >
-                      <SlidersHorizontal className="w-4 h-4" />
-                    </IconAction>
-                    <IconAction
-                      title="Vai alla cassa"
-                      onClick={() => handleSendToCassa(t)}
-                    >
-                      <Store className="w-4 h-4" />
-                    </IconAction>
-                    <IconAction
-                      title="Libera / chiudi il tavolo"
-                      onClick={() => handleFreeTable(t)}
-                    >
-                      <RotateCcw className="w-4 h-4" />
-                    </IconAction>
-                    <IconAction
-                      title="Elimina tavolo"
-                      tone="rose"
+                      title="Altre azioni"
                       className="ml-auto"
-                      onClick={() => handleDeleteTable(t)}
+                      onClick={() => setMenuTable(t)}
                     >
-                      <Trash2 className="w-4 h-4" />
+                      <EllipsisVertical className="w-4 h-4" />
                     </IconAction>
                   </div>
                 </div>
@@ -884,6 +873,68 @@ export const TavoliView: React.FC = () => {
                 chi lo sta servendo.
               </p>
             </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* ⋯ Altre azioni del tavolo */}
+      {menuTable && (
+        <Modal
+          open={!!menuTable}
+          onClose={() => setMenuTable(null)}
+          title={menuTable.name}
+          subtitle="Altre azioni"
+          size="sm"
+        >
+          <div className="space-y-2">
+            <Btn
+              variant="soft"
+              full
+              onClick={() => {
+                const t = menuTable;
+                setMenuTable(null);
+                setIsEditTableDetailsOpen(t);
+              }}
+            >
+              <SlidersHorizontal className="w-4 h-4" />
+              Modifica dettagli
+            </Btn>
+            <Btn
+              variant="soft"
+              full
+              onClick={() => {
+                const t = menuTable;
+                setMenuTable(null);
+                handleSendToCassa(t);
+              }}
+            >
+              <Store className="w-4 h-4" />
+              Apri nella cassa
+            </Btn>
+            <Btn
+              variant="soft"
+              full
+              onClick={() => {
+                const t = menuTable;
+                setMenuTable(null);
+                handleFreeTable(t);
+              }}
+            >
+              <RotateCcw className="w-4 h-4" />
+              Libera il tavolo
+            </Btn>
+            <Btn
+              variant="danger"
+              full
+              onClick={() => {
+                const t = menuTable;
+                setMenuTable(null);
+                handleDeleteTable(t);
+              }}
+            >
+              <Trash2 className="w-4 h-4" />
+              Elimina tavolo
+            </Btn>
           </div>
         </Modal>
       )}

@@ -29,6 +29,28 @@ export interface UserAccount {
 
 export type ItemType = 'materiale' | 'prodotto';
 export type ItemCategory = 'cibo' | 'bevande' | 'pulizia' | 'packaging' | 'altro';
+
+/**
+ * 🏪 Magazzino di appartenenza.
+ *
+ * Dal 1.7.0 ogni prodotto sta in UNO dei due magazzini:
+ *   • 'bar'    → dispense del bar (bevande, caffè, gelati, birre…)
+ *   • 'cucina' → dispensa della cucina (materie prime, ingredienti, packaging)
+ * I due magazzini hanno prodotti e quantità SEPARATI.
+ */
+export type Depot = 'bar' | 'cucina';
+
+export const DEPOT_LABEL: Record<Depot, string> = {
+  bar: 'Magazzino Bar',
+  cucina: 'Magazzino Cucina',
+};
+
+export const DEPOT_SHORT: Record<Depot, string> = {
+  bar: 'Bar',
+  cucina: 'Cucina',
+};
+
+/** 🔔 Stato della scorta: due livelli di allerta (sotto soglia / esaurito) */
 export type StockStatus = 'ok' | 'quasi_finito' | 'esaurito';
 
 export interface InventoryItem {
@@ -36,8 +58,16 @@ export interface InventoryItem {
   name: string;
   type: ItemType; // 'materiale' (raw materials) or 'prodotto' (finished goods/drinks)
   category: ItemCategory;
+  /** 🏪 a quale magazzino appartiene (bar / cucina) */
+  depot: Depot;
   currentQuantity: number;
-  minThreshold: number; // Soglia minima per alert
+  /** 🔔 1° livello di allerta: sotto questa quantità il prodotto è "in esaurimento" */
+  minThreshold: number;
+  /** 🔔 2° livello di allerta: sotto (o a) questa quantità il prodotto è "esaurito".
+   *  Se assente si usa minThreshold (0 = esaurito solo a quantità zero). */
+  criticalThreshold?: number;
+  /** 📦 quantità da ordinare di default (per la lista ordini al fornitore) */
+  orderQuantity?: number;
   unit: string; // kg, lt, pz, conf, bt
   supplier: string; // Fornitore
   expirationDate?: string; // YYYY-MM-DD
@@ -73,6 +103,8 @@ export interface OrderItem {
   destination: OrderItemDestination;
   status: OrderItemStatus;
   addedAt: string;
+  /** 🏷️ riga di sconto (prezzo negativo): fa parte del conto come le altre */
+  isDiscount?: boolean;
 }
 
 export type TableStatus = 'libero' | 'occupato' | 'in_conto';
@@ -91,6 +123,28 @@ export interface RestaurantTable {
   notes?: string;
   /** 🧾 pagamenti già registrati su questo tavolo (possono essere più di uno) */
   payments?: TablePayment[];
+}
+
+/**
+ * 📦 Voce di catalogo (file importato dal PDF dei prodotti).
+ *
+ * `src/data/catalogo.generated.ts` viene generato da
+ * `scripts/import-catalogo-pdf.py`: ogni prodotto del PDF diventa
+ * una voce di catalogo, già assegnata al magazzino giusto (bar/cucina).
+ */
+export interface CatalogEntry {
+  name: string;
+  depot: Depot;
+  category: ItemCategory;
+  type: ItemType;
+  unit: string;
+  quantity: number;
+  minThreshold: number;
+  criticalThreshold: number;
+  orderQuantity?: number;
+  sellPrice?: number;
+  costPrice?: number;
+  supplier?: string;
 }
 
 export type PaymentMethod = 'contanti' | 'carta' | 'misto';
@@ -132,6 +186,8 @@ export interface PaymentSplitRecord {
   changeReturned: number;
   isPaid: boolean;
   assignedItems?: string[]; // IDs of order items assigned to this person
+  /** 🧾 voce creata manualmente (es. "Anticipo 20 €") */
+  customLabel?: string;
   /** percentuale (0-100) nel caso di divisione per quote */
   ratio?: number;
 }

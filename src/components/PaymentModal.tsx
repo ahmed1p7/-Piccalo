@@ -3,43 +3,40 @@
  *
  * Un unico flusso per tutte le esigenze di cassa:
  *  1) Pagamento singolo   → un cliente, un metodo
- *  2) Dividi il conto     → N persone, quote uguali o percentuali
+ *  2) Dividi il conto     → 👥 Persone / 🧾 Per articolo / 💶 Importo
  *  3) Pagamenti multipli  → più incassi (anche con metodi diversi)
  *                            sullo stesso tavolo, finché il saldo è a zero
+ *
+ * ⚠️ Questo file possiede lo stato (quote, selezione, assegnazioni, importo)
+ *    e il pagamento: la UI della divisione vive in `SplitEditor.tsx`.
  */
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   Banknote,
-  Check,
   CreditCard,
-  Minus,
-  Plus,
   ReceiptText,
-  RotateCcw,
-  Split,
-  Trash2,
-  Users,
+  Split as SplitIcon,
+  TriangleAlert,
   Wallet,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { OrderItem, PaymentMethod, PaymentSplitRecord, Receipt, RestaurantTable } from '../types';
+import { OrderItem, PaymentSplitRecord, Receipt, RestaurantTable } from '../types';
 import { Amount, Badge, Btn, Field, Input, Modal, euro } from './ui';
+import { SplitEditor, SplitMode } from './SplitEditor';
 import {
+  allocatePayment,
   computeChange,
+  groupAllocationsByMethod,
   isFullyPaid,
   round2,
-  splitByRatio,
-  splitEqual,
-  allocatePayment,
-  groupAllocationsByMethod,
   selectedCashTotal,
-  summarizePayments,
+  splitByItems,
+  splitEqualRemainder,
 } from '../utils/cassa';
 
 type Mode = 'singolo' | 'diviso';
-type SplitKind = 'uguale' | 'quote';
 
 interface Props {
   open: boolean;
@@ -56,6 +53,14 @@ interface Props {
   onCompleted?: (receipt?: Receipt) => void;
 }
 
+/** due array di ID sono equivalenti? */
+const sameIds = (a?: string[], b?: string[]): boolean => {
+  if (!a && !b) return true;
+  if (!a || !b) return false;
+  if (a.length !== b.length) return false;
+  return a.every((x, i) => x === b[i]);
+};
+
 export const PaymentModal: React.FC<Props> = ({
   open,
   onClose,
@@ -70,7 +75,6 @@ export const PaymentModal: React.FC<Props> = ({
     addTablePayment,
     getTablePaidAmount,
     closeBillAndGenerateReceipt,
-    currentUser,
     tables,
   } = useApp();
 
@@ -86,17 +90,22 @@ export const PaymentModal: React.FC<Props> = ({
   const alreadyPaid = liveTable ? getTablePaidAmount(liveTable.id) : 0;
   const due = round2(Math.max(0, total - alreadyPaid));
 
+  /** articoli del conto (per la divisione "per articolo") */
+  const items = useMemo(
+    () => liveTable?.currentOrderItems || [],
+    [liveTable?.currentOrderItems]
+  );
+
   const [mode, setMode] = useState<Mode>('singolo');
-  const [splitKind, setSplitKind] = useState<SplitKind>('uguale');
+  const [splitMode, setSplitMode] = useState<SplitMode>('persone');
   const [peopleCount, setPeopleCount] = useState(2);
-  const [ratios, setRatios] = useState<number[]>([]);
   const [shares, setShares] = useState<PaymentSplitRecord[]>([]);
-  // importo su cui è stata fatta la divisione (non cambia quando si incassa)
-  const [splitBase, setSplitBase] = useState(0);
-  // 📝 totale da dividere (modificabile a mano → l'app ridistribuisce)
-  const [splitTotalInput, setSplitTotalInput] = useState('');
+  // totale da dividere (modificabile a mano → l'app ridistribuisce)
+  const [splitTotal, setSplitTotal] = useState(0);
   // ☑️ persone selezionate (per pagare "per conto di" più persone)
   const [selectedShares, setSelectedShares] = useState<number[]>([]);
+  // 🧾 articolo → persona (divisione per articoli)
+  const [assigns, setAssigns] = useState<Record<string, number>>({});
   const wasOpen = useRef(false);
 
   const [method, setMethod] = useState<'contanti' | 'carta'>('contanti');
@@ -114,13 +123,12 @@ export const PaymentModal: React.FC<Props> = ({
   useEffect(() => {
     if (open && !wasOpen.current) {
       setMode('singolo');
-      setSplitKind('uguale');
+      setSplitMode('persone');
       setPeopleCount(2);
-      setRatios([]);
       setShares([]);
-      setSplitBase(due);
-      setSplitTotalInput(due > 0 ? due.toFixed(2) : '');
+      setSplitTotal(due);
       setSelectedShares([]);
+      setAssigns({});
       setMethod('contanti');
       setAmount(due > 0 ? due.toFixed(2) : '');
       setCashGiven('');
@@ -132,77 +140,112 @@ export const PaymentModal: React.FC<Props> = ({
     wasOpen.current = open;
   }, [open, due]);
 
-  // ── ricalcolo delle quote quando cambiano persone/totale ──
+  // ═══════════════════════════════════════════════════════════════════
+  // 🧮 Importi delle quote (derivati, mai stati duplicati)
+  // ═══════════════════════════════════════════════════════════════════
+
+  /** quota di ciascuna persona, secondo la modalità attiva */
+  const shareAmounts = useMemo(() => {
+    if (splitMode === 'articoli') {
+      return splitByItems(items, assigns, peopleCount);
+    }
+    return splitEqualRemainder(splitTotal, peopleCount);
+  }, [splitMode, items, assigns, peopleCount, splitTotal]);
+
+  /** articoli assegnati a ciascuna persona */
+  const assignedIds = useMemo(() => {
+    const map: string[][] = Array.from(
+      { length: peopleCount },
+      () => [] as string[]
+    );
+    for (const it of items) {
+      const who = assigns[it.id];
+      if (who !== undefined && who >= 0 && who < peopleCount) {
+        map[who].push(it.id);
+      }
+    }
+    return map;
+  }, [items, assigns, peopleCount]);
+
+  // ── sincronizza le quote con gli importi calcolati ──
+  //    (l-effetto scrive solo se qualcosa è cambiato davvero: nessun
+  //     re-render inutile della lista, nemmeno con 100 persone)
   useEffect(() => {
     if (!open) return;
-    const n = Math.max(2, Math.min(20, peopleCount));
     setShares((prev) => {
+      let changed = prev.length !== peopleCount;
       const next: PaymentSplitRecord[] = [];
-      for (let i = 0; i < n; i++) {
-        const old = prev.find((p) => p.personLabel === `Persona ${i + 1}`);
-        next.push(
-          old || {
-            id: `split_${i}`,
-            personLabel: `Persona ${i + 1}`,
-            amountDue: 0,
-            amountPaid: 0,
-            method: 'contanti',
-            changeReturned: 0,
-            isPaid: false,
-          }
-        );
+
+      for (let i = 0; i < peopleCount; i++) {
+        const old = prev[i];
+        const base: PaymentSplitRecord = old || {
+          id: `split_${i}`,
+          personLabel: `Persona ${i + 1}`,
+          amountDue: 0,
+          amountPaid: 0,
+          method: 'contanti',
+          changeReturned: 0,
+          isPaid: false,
+        };
+
+        const amountDue = round2(shareAmounts[i] ?? 0);
+        const amountPaid = round2(base.amountPaid || 0);
+        const isPaid =
+          amountDue > 0 ? amountPaid >= amountDue - 0.009 : amountPaid > 0;
+        const ids = splitMode === 'articoli' ? assignedIds[i] : undefined;
+        const ratio =
+          splitMode === 'articoli'
+            ? undefined
+            : splitTotal > 0
+            ? round2((amountDue / splitTotal) * 100)
+            : 0;
+
+        if (
+          !old ||
+          base.amountDue !== amountDue ||
+          base.isPaid !== isPaid ||
+          base.ratio !== ratio ||
+          !sameIds(base.assignedItems, ids)
+        ) {
+          changed = true;
+        }
+
+        next.push({
+          ...base,
+          amountDue,
+          amountPaid,
+          isPaid,
+          ratio,
+          assignedItems: ids,
+        });
       }
-      return next;
+
+      return changed ? next : prev;
     });
-  }, [peopleCount, open]);
+  }, [open, peopleCount, shareAmounts, assignedIds, splitMode, splitTotal]);
 
-  // 📝 l'importo scritto dall'utente è il nuovo totale da dividere
-  useEffect(() => {
-    if (!open || mode !== 'diviso') return;
-    const v = Number(splitTotalInput.replace(',', '.'));
-    if (!Number.isFinite(v) || v < 0) return;
-    if (round2(v) !== round2(splitBase)) setSplitBase(round2(v));
-  }, [splitTotalInput]);
+  // ═══════════════════════════════════════════════════════════════════
+  // 🎯 Bersaglio del pagamento
+  // ═══════════════════════════════════════════════════════════════════
 
-  // ── importi delle quote ──
-  useEffect(() => {
-    if (!open) return;
-    setShares((prev) => {
-      const n = prev.length;
-      if (n === 0) return prev;
-      const base = splitBase;
+  const currentShare = activeShare !== null ? shares[activeShare] ?? null : null;
 
-      if (splitKind === 'uguale') {
-        const amounts = splitEqual(base, n);
-        return prev.map((p, i) => ({
-          ...p,
-          amountDue: amounts[i],
-          ratio: round2((amounts[i] / (base || 1)) * 100),
-        }));
-      }
-
-      // quote personalizzate (percentuali)
-      const currentRatios =
-        ratios.length === n ? ratios : Array.from({ length: n }, (_, i) => (i === 0 ? 100 : 0));
-      const amounts = splitByRatio(base, currentRatios);
-      return prev.map((p, i) => ({
-        ...p,
-        amountDue: amounts[i],
-        ratio: Number(currentRatios[i]) || 0,
-      }));
-    });
-  }, [splitKind, ratios, splitBase, open]);
-
-  const currentShare = activeShare !== null ? shares[activeShare] : null;
-
-  // 🧾 Somma delle quote selezionate (pagamento "per conto di" più persone)
-  const selectedSum = selectedShares.reduce(
-    (acc, i) => acc + round2((shares[i]?.amountDue || 0) - (shares[i]?.amountPaid || 0)),
-    0
+  /** somma delle quote selezionate (pagamento "per conto di" più persone) */
+  const selectedSum = round2(
+    selectedShares.reduce((acc, i) => {
+      const s = shares[i];
+      if (!s) return acc;
+      return acc + Math.max(0, round2(s.amountDue - s.amountPaid));
+    }, 0)
   );
   const selectedCount = selectedShares.filter((i) => !shares[i]?.isPaid).length;
   /** totale in contante delle quote selezionate (per il resto) */
   const selectedCash = selectedCashTotal(shares, selectedShares);
+
+  const isSplitTarget = !!currentShare || selectedShares.length > 0;
+  const targetIndexes = currentShare
+    ? [activeShare as number]
+    : selectedShares.filter((i) => !shares[i]?.isPaid);
 
   const targetAmount = currentShare
     ? round2(currentShare.amountDue - currentShare.amountPaid)
@@ -210,26 +253,62 @@ export const PaymentModal: React.FC<Props> = ({
     ? round2(selectedSum)
     : due;
 
+  // l'importo scritto nel modulo di pagamento
+  const parsedAmount = Number(amount.replace(',', '.'));
+  const valueNum = Number.isFinite(parsedAmount) ? round2(parsedAmount) : 0;
+
+  /** anteprima della ripartizione (serve per il contante e per il resto) */
+  const previewGroups = isSplitTarget
+    ? groupAllocationsByMethod(allocatePayment(shares, targetIndexes, valueNum))
+    : [{ method, amount: valueNum, indexes: [] as number[] }];
+
+  /** quanto del pagamento va in contante (il resto è carta) */
+  const cashGroup = previewGroups.find((x) => x.method === 'contanti');
+  const cashPortion = cashGroup ? round2(cashGroup.amount) : 0;
+
+  /** il modulo mostra il campo "contante ricevuto" solo se serve */
+  const cashDue = isSplitTarget ? cashPortion : method === 'contanti' ? valueNum : 0;
+
+  // ── il modulo di pagamento segue il bersaglio ──
+  //    (nella modalità "Importo" l'importo è libero: non viene sovrascritto)
   useEffect(() => {
+    if (!open) return;
+    if (mode === 'diviso' && splitMode === 'importo') return;
     setAmount(targetAmount > 0 ? targetAmount.toFixed(2) : '');
-  }, [targetAmount]);
+  }, [targetAmount, mode, splitMode, open]);
+
+  // ── entrando nella modalità "Importo" il campo parte dal saldo dovuto ──
+  useEffect(() => {
+    if (!open) return;
+    if (mode === 'diviso' && splitMode === 'importo') {
+      setAmount(due > 0 ? due.toFixed(2) : '');
+    }
+  }, [splitMode, mode, open]);
 
   const paidShares = shares.filter((s) => s.isPaid).length;
   const allSharesPaid = shares.length > 0 && shares.every((s) => s.isPaid);
-  const splitPaid = shares.reduce((s, p) => s + p.amountPaid, 0);
-  const remaining =
-    mode === 'diviso' && shares.length > 0
-      ? round2(Math.max(0, splitBase - splitPaid))
-      : due;
 
-  // riepilogo dei pagamenti registrati sul tavolo
-  const paymentSummary = summarizePayments(
-    (liveTable?.payments || []).map((p) => ({
-      amount: p.amount,
-      method: p.method,
-      changeGiven: p.changeGiven,
-    }))
-  );
+  // ═══════════════════════════════════════════════════════════════════
+  // 🎛️ Azioni della divisione
+  // ═══════════════════════════════════════════════════════════════════
+
+  const handleSplitModeChange = useCallback((m: SplitMode) => {
+    setSplitMode(m);
+    setActiveShare(null);
+    setSelectedShares([]);
+    setError('');
+    setInfo('');
+  }, []);
+
+  const handlePaySelected = useCallback(() => {
+    setActiveShare(null);
+    setError('');
+    setInfo(
+      `Puoi incassare per conto di ${selectedCount} ${
+        selectedCount === 1 ? 'persona' : 'persone'
+      }: totale ${euro(round2(selectedSum))} €.`
+    );
+  }, [selectedCount, selectedSum]);
 
   // ═══════════════════════════════════════════════════════════════════
   // 💶 Registrazione di un pagamento
@@ -238,7 +317,7 @@ export const PaymentModal: React.FC<Props> = ({
     setError('');
     setInfo('');
 
-    const value = Number(amount.replace(',', '.'));
+    const value = valueNum;
     if (!Number.isFinite(value) || value <= 0) {
       setError('Inserisci un importo valido.');
       return;
@@ -248,8 +327,10 @@ export const PaymentModal: React.FC<Props> = ({
       return;
     }
 
-    const given = method === 'contanti' ? Number(cashGiven.replace(',', '.') || value) : 0;
-    if (method === 'contanti' && given < value - 0.009) {
+    // 💵 contante ricevuto: copre la quota in contante del pagamento
+    const given =
+      cashDue > 0 ? Number(cashGiven.replace(',', '.') || value) : 0;
+    if (cashDue > 0 && given < cashDue - 0.009) {
       setError('Il contante ricevuto è inferiore all\'importo da incassare.');
       return;
     }
@@ -269,7 +350,7 @@ export const PaymentModal: React.FC<Props> = ({
         return;
       }
 
-      const items: OrderItem[] =
+      const quickOrderItems: OrderItem[] =
         quickItems && quickItems.length > 0
           ? quickItems
           : [
@@ -290,7 +371,7 @@ export const PaymentModal: React.FC<Props> = ({
       const receipt = closeBillAndGenerateReceipt({
         tableName: 'Vendita Rapida Banco',
         coversCount: coversCount || 1,
-        items,
+        items: quickOrderItems,
         totalAmount: total,
         paymentMethod: method,
         cashAmount: method === 'contanti' ? value : 0,
@@ -315,12 +396,6 @@ export const PaymentModal: React.FC<Props> = ({
     //     distribuito sulle quote e, se i metodi sono diversi, si registrano
     //     più pagamenti (uno per metodo) con il resto calcolato sul contante.
     // 👥 È una divisione del conto? (una quota attiva o più persone scelte)
-    const isSplitTarget = !!currentShare || selectedShares.length > 0;
-    const targetIndexes = currentShare
-      ? [activeShare as number]
-      : selectedShares.filter((i) => !shares[i]?.isPaid);
-
-    // distribuisce l'importo sulle quote (in ordine, fino al dovuto)
     const allocations = isSplitTarget
       ? allocatePayment(shares, targetIndexes, value)
       : [];
@@ -341,7 +416,7 @@ export const PaymentModal: React.FC<Props> = ({
     //    viene dato indietro e registrato sul pagamento in contanti.
     const cashGroup = groups.find((g) => g.method === 'contanti');
     const cashTotal = cashGroup ? cashGroup.amount : 0;
-    const change = method === 'contanti' ? computeChange(given, value) : 0;
+    const change = cashDue > 0 ? computeChange(given, value) : 0;
     // il contante registrato = la quota contante + il resto restituito
     const cashRecorded = isSplitTarget
       ? round2(cashTotal + change)
@@ -409,6 +484,12 @@ export const PaymentModal: React.FC<Props> = ({
       setSelectedShares([]);
     }
 
+    // nella modalità "Importo" il campo riparte dal nuovo saldo dovuto
+    if (mode === 'diviso' && splitMode === 'importo') {
+      const nextDue = round2(Math.max(0, due - value));
+      setAmount(nextDue > 0 ? nextDue.toFixed(2) : '');
+    }
+
     setNote('');
     setCashGiven('');
   };
@@ -452,7 +533,7 @@ export const PaymentModal: React.FC<Props> = ({
 
   // ── scorciatoie contanti ──
   const cashPresets = useMemo(() => {
-    const base = targetAmount;
+    const base = cashDue > 0 ? cashDue : targetAmount;
     const round = (n: number) => Math.ceil(n);
     const set = new Set<number>();
     if (base > 0) {
@@ -466,7 +547,13 @@ export const PaymentModal: React.FC<Props> = ({
       .filter((v) => v > 0)
       .sort((a, b) => a - b)
       .slice(0, 5);
-  }, [targetAmount]);
+  }, [cashDue, targetAmount]);
+
+  // il campo importo è nel modulo di pagamento, tranne nella modalità "Importo"
+  // (dove sta dentro il pannello di divisione)
+  const showAmountField = !(mode === 'diviso' && splitMode === 'importo');
+  const showCashField = isSplitTarget ? cashDue > 0 : method === 'contanti';
+  const changePreview = cashDue > 0 ? computeChange(givenPreview(cashGiven, valueNum), valueNum) : 0;
 
   return (
     <Modal
@@ -489,14 +576,25 @@ export const PaymentModal: React.FC<Props> = ({
           {!isQuick && (
             <div className="mr-auto flex items-center gap-2">
               <span className="text-xs text-mist-500">Saldo dovuto</span>
-              <Amount value={remaining} size="lg" tone={remaining > 0 ? 'amber' : 'mint'} />
+              <Amount
+                value={due}
+                size="lg"
+                tone={due > 0 ? 'amber' : 'mint'}
+                className="whitespace-nowrap"
+              />
+              {allSharesPaid && <Badge tone="mint">conto coperto</Badge>}
             </div>
           )}
           <Btn variant="ghost" onClick={onClose}>
             Annulla
           </Btn>
           {!isQuick && (
-            <Btn variant="primary" onClick={handleCloseBill} disabled={!canClose}>
+            <Btn
+              variant="primary"
+              onClick={handleCloseBill}
+              disabled={!canClose}
+              className="whitespace-nowrap"
+            >
               <ReceiptText className="w-4 h-4" />
               Chiudi conto
             </Btn>
@@ -505,18 +603,27 @@ export const PaymentModal: React.FC<Props> = ({
       }
     >
       <div className="space-y-4">
-        {/* ── Riepilogo importi ── */}
-        <div className="grid grid-cols-3 gap-2">
+        {/* ── Riepilogo importi (sempre visibile) ── */}
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           <div className="surface-raised p-3 text-center">
             <div className="section-title">Totale</div>
             <Amount value={total} size="md" className="mt-1 block" />
           </div>
           <div className="surface-raised p-3 text-center">
-            <div className="section-title">Incassato</div>
+            <div className="section-title">Già incassato</div>
             <Amount value={alreadyPaid} size="md" tone="mint" className="mt-1 block" />
           </div>
           <div className="surface-raised p-3 text-center">
             <div className="section-title">Da incassare</div>
+            <Amount value={targetAmount} size="md" className="mt-1 block" />
+            {mode === 'diviso' && shares.length > 0 && (
+              <div className="mt-0.5 text-[10px] text-mist-500 tnum">
+                {paidShares}/{shares.length} quote saldate
+              </div>
+            )}
+          </div>
+          <div className="surface-raised p-3 text-center">
+            <div className="section-title">Restano da incassare</div>
             <Amount
               value={due}
               size="md"
@@ -525,6 +632,17 @@ export const PaymentModal: React.FC<Props> = ({
             />
           </div>
         </div>
+
+        {/* ⚠️ il residuo deve essere sempre evidente */}
+        {!isQuick && due > 0.009 && (
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-amber-400/30 bg-amber-600/15 px-3.5 py-2.5">
+            <span className="flex items-center gap-2 text-xs font-bold text-amber-400">
+              <TriangleAlert className="w-4 h-4 shrink-0" />
+              Restano da incassare
+            </span>
+            <Amount value={due} size="md" tone="amber" />
+          </div>
+        )}
 
         {/* ── Modalità ── */}
         {!isQuick && (
@@ -546,7 +664,7 @@ export const PaymentModal: React.FC<Props> = ({
             <button
               onClick={() => {
                 setMode('diviso');
-                setSplitBase(due);
+                setSplitTotal(due);
                 setActiveShare(null);
               }}
               className={`flex-1 rounded-xl border px-3 py-2.5 text-xs font-bold transition ${
@@ -555,281 +673,42 @@ export const PaymentModal: React.FC<Props> = ({
                   : 'border-ink-700 bg-ink-900 text-mist-500 hover:text-mist-300'
               }`}
             >
-              <Split className="w-4 h-4 mx-auto mb-1" />
+              <SplitIcon className="w-4 h-4 mx-auto mb-1" />
               Dividi il conto
             </button>
           </div>
         )}
 
-        {/* ── Sezione divisione ── */}
+        {/* ── Sezione divisione (3 modalità) ── */}
         {mode === 'diviso' && !isQuick && (
-          <div className="surface-raised p-3.5 space-y-3">
-            {/* 📝 Totale da dividere: l'utente scrive l'importo e l'app
-                lo distribuisce automaticamente sulle persone. */}
-            <Field
-              label="Totale da dividere"
-              hint="Scrivi l'importo da spartire: viene diviso in automatico."
-            >
-              <div className="relative">
-                <Input
-                  type="number"
-                  inputMode="decimal"
-                  step="0.01"
-                  value={splitTotalInput}
-                  onChange={(e) => setSplitTotalInput(e.target.value)}
-                  className="!pr-10 tnum"
-                  placeholder={due > 0 ? due.toFixed(2) : '0.00'}
-                />
-                <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-bold text-mist-500">
-                  €
-                </span>
-              </div>
-            </Field>
-
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <Users className="w-4 h-4 text-mist-500" />
-                <span className="text-xs font-bold text-mist-300">Persone</span>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => setPeopleCount((n) => Math.max(2, n - 1))}
-                  className="btn-soft btn-sm !px-2"
-                >
-                  <Minus className="w-3.5 h-3.5" />
-                </button>
-                <span className="w-8 text-center text-sm font-bold tnum text-mist-100">
-                  {peopleCount}
-                </span>
-                <button
-                  onClick={() => setPeopleCount((n) => Math.min(20, n + 1))}
-                  className="btn-soft btn-sm !px-2"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-
-            <div className="flex gap-2">
-              {(['uguale', 'quote'] as SplitKind[]).map((k) => (
-                <button
-                  key={k}
-                  onClick={() => setSplitKind(k)}
-                  className={`flex-1 rounded-lg px-3 py-2 text-[11px] font-bold transition ${
-                    splitKind === k
-                      ? 'bg-brand-500/20 text-brand-300 border border-brand-500/40'
-                      : 'bg-ink-900 text-mist-500 border border-ink-700 hover:text-mist-300'
-                  }`}
-                >
-                  {k === 'uguale' ? 'Quote uguali' : 'Percentuali'}
-                </button>
-              ))}
-            </div>
-
-            {/* Quote */}
-            <div className="space-y-2">
-              {shares.map((s, i) => {
-                const done = s.isPaid;
-                const active = activeShare === i;
-                const checked = selectedShares.includes(i);
-                const shareMethod = s.method === 'carta' ? 'carta' : 'contanti';
-                return (
-                  <div
-                    key={s.id}
-                    className={`rounded-xl border px-3 py-2.5 transition ${
-                      done
-                        ? 'border-mint-400/40 bg-mint-600/15'
-                        : active
-                        ? 'border-brand-500/50 bg-brand-500/10'
-                        : checked
-                        ? 'border-violet-400/40 bg-violet-400/10'
-                        : 'border-ink-700 bg-ink-900'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2.5">
-                      {/* ☑️ selezione multipla (pagare per conto di più persone) */}
-                      {!done && (
-                        <button
-                          type="button"
-                          aria-label={`Seleziona ${s.personLabel}`}
-                          onClick={() =>
-                            setSelectedShares((prev) =>
-                              prev.includes(i)
-                                ? prev.filter((x) => x !== i)
-                                : [...prev, i]
-                            )
-                          }
-                          className={`h-5 w-5 shrink-0 rounded-md border flex items-center justify-center transition ${
-                            checked
-                              ? 'bg-violet-400 border-violet-400 text-ink-950'
-                              : 'border-ink-600 bg-ink-850 text-transparent hover:border-violet-400/60'
-                          }`}
-                        >
-                          <Check className="w-3.5 h-3.5" strokeWidth={3} />
-                        </button>
-                      )}
-
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-xs font-bold text-mist-100">
-                            {s.personLabel}
-                          </span>
-                          {done && <Badge tone="mint">✓ Pagato</Badge>}
-                          {!done && s.amountPaid > 0 && (
-                            <Badge tone="amber">parziale</Badge>
-                          )}
-                          {checked && !done && (
-                            <Badge tone="neutral">selezionato</Badge>
-                          )}
-                        </div>
-                        <div className="mt-0.5 flex items-center gap-2 flex-wrap">
-                          <Amount value={s.amountDue} size="sm" />
-                          {splitKind === 'quote' && (
-                            <span className="text-[10px] text-mist-500">
-                              {s.ratio ?? 0}%
-                            </span>
-                          )}
-                          {s.amountPaid > 0 && !done && (
-                            <span className="text-[10px] text-mint-400">
-                              pagati {euro(s.amountPaid)} €
-                            </span>
-                          )}
-                          {!done && s.amountPaid === 0 && (
-                            <span className="text-[10px] text-mist-500">
-                              deve {euro(s.amountDue)} €
-                            </span>
-                          )}
-                        </div>
-                      </div>
-
-                      {splitKind === 'quote' && !done && (
-                        <Input
-                          small
-                          type="number"
-                          min={0}
-                          value={
-                            ratios.length === shares.length ? ratios[i] : i === 0 ? 100 : 0
-                          }
-                          onChange={(e) => {
-                            const v = Number(e.target.value);
-                            const next =
-                              ratios.length === shares.length ? [...ratios] : Array.from(
-                                { length: shares.length },
-                                (_, k) => (k === 0 ? 100 : 0)
-                              );
-                            next[i] = Number.isFinite(v) ? v : 0;
-                            setRatios(next);
-                          }}
-                          className="!w-16 !px-2 text-center"
-                        />
-                      )}
-
-                      {done ? (
-                        <Check className="w-4 h-4 text-mint-400 shrink-0" />
-                      ) : (
-                        <button
-                          onClick={() => {
-                            setActiveShare(active ? null : i);
-                            setSelectedShares([]);
-                            setError('');
-                          }}
-                          className={`btn-sm rounded-lg px-3 py-1.5 text-[11px] font-bold transition shrink-0 ${
-                            active
-                              ? 'bg-brand-500 text-ink-950'
-                              : 'bg-ink-800 text-mist-300 border border-ink-600 hover:border-brand-500/40 hover:text-brand-300'
-                          }`}
-                        >
-                          {active ? 'Annulla' : 'Paga'}
-                        </button>
-                      )}
-                    </div>
-
-                    {/* 💳 metodo di pagamento della persona */}
-                    {!done && (
-                      <div className="mt-2 flex items-center gap-1.5 border-t border-ink-700/70 pt-2">
-                        <span className="text-[10px] uppercase tracking-wide text-mist-500 mr-1">
-                          Paga con
-                        </span>
-                        {(['contanti', 'carta'] as const).map((m) => (
-                          <button
-                            key={m}
-                            type="button"
-                            onClick={() =>
-                              setShares((prev) =>
-                                prev.map((pp, k) =>
-                                  k === i ? { ...pp, method: m } : pp
-                                )
-                              )
-                            }
-                            className={`rounded-lg px-2.5 py-1 text-[10px] font-bold uppercase transition ${
-                              shareMethod === m
-                                ? 'bg-brand-500/20 text-brand-300 border border-brand-500/40'
-                                : 'bg-ink-850 text-mist-500 border border-ink-700 hover:text-mist-300'
-                            }`}
-                          >
-                            {m === 'contanti' ? 'Contanti' : 'Carta'}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-
-            {/* 🧾 Riepilogo + pagamento per conto di più persone */}
-            <div className="rounded-xl border border-ink-700 bg-ink-900 px-3 py-2.5 space-y-2">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="text-mist-400">Quote saldate</span>
-                <span className="font-bold text-mist-200">
-                  {paidShares}/{shares.length}
-                </span>
-              </div>
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="text-mist-400">Restano da incassare</span>
-                <span
-                  className={`font-bold tnum ${
-                    remaining > 0.009 ? 'text-brand-300' : 'text-mint-400'
-                  }`}
-                >
-                  {euro(remaining)} €
-                </span>
-              </div>
-
-              {selectedCount > 0 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveShare(null);
-                    setError('');
-                    setInfo(
-                      `Puoi incassare per conto di ${selectedCount} ${
-                        selectedCount === 1 ? 'persona' : 'persone'
-                      }: totale ${euro(round2(selectedSum))} €.`
-                    );
-                  }}
-                  className="w-full rounded-lg bg-violet-400/15 border border-violet-400/40 px-3 py-2 text-[11px] font-bold text-violet-400 transition hover:bg-violet-400/25"
-                >
-                  Paga per conto di {selectedCount}{' '}
-                  {selectedCount === 1 ? 'persona' : 'persone'} ·{' '}
-                  {euro(round2(selectedSum))} €
-                </button>
-              )}
-            </div>            <div className="flex items-center justify-between text-[11px] text-mist-500">
-              <span>
-                {paidShares}/{shares.length} quote saldate
-              </span>
-              {allSharesPaid && <Badge tone="mint">conto coperto</Badge>}
-            </div>
-          </div>
+          <SplitEditor
+            due={due}
+            total={total}
+            items={items}
+            mode={splitMode}
+            onModeChange={handleSplitModeChange}
+            peopleCount={peopleCount}
+            onPeopleCountChange={setPeopleCount}
+            shares={shares}
+            onSharesChange={setShares}
+            selected={selectedShares}
+            onSelectedChange={setSelectedShares}
+            splitTotal={splitTotal}
+            onSplitTotalChange={setSplitTotal}
+            activeShare={activeShare}
+            onActiveShareChange={setActiveShare}
+            amount={amount}
+            onAmountChange={setAmount}
+            assigns={assigns}
+            onAssignsChange={setAssigns}
+            onPaySelected={handlePaySelected}
+          />
         )}
 
         {/* ── Formulario pagamento ── */}
-        {/* ⚠️ Prima condizione: (!isQuick && mode === 'singolo') → nella vendita
-            rapida il modulo NON compariva affatto (modale vuoto, impossibile
-            incassare). Ora: in modalità singolo il modulo c'è sempre. */}
-        {(mode === 'singolo' || currentShare || selectedShares.length > 0) && (
-          <div className="surface-raised p-3.5 space-y-3">
+        {/* ⚠️ Nella vendita rapida il modulo DEVE comparire: il pagamento
+            unico è l'unico modo di incassare al banco. */}
+        <div className="surface-raised p-3.5 space-y-3">
             {currentShare && (
               <div className="flex items-center justify-between rounded-lg bg-brand-500/10 border border-brand-500/30 px-3 py-2">
                 <span className="text-xs font-bold text-brand-300">
@@ -849,7 +728,43 @@ export const PaymentModal: React.FC<Props> = ({
               </div>
             )}
 
-            {selectedShares.length > 0 && (
+            {mode === 'diviso' && splitMode === 'importo' && (
+              <div className="flex items-center justify-between rounded-lg bg-brand-500/10 border border-brand-500/30 px-3 py-2">
+                <span className="text-xs font-bold text-brand-300">
+                  Importo da incassare
+                </span>
+                <Amount value={valueNum} size="sm" />
+              </div>
+            )}
+
+            {!isSplitTarget && (
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  onClick={() => setMethod('contanti')}
+                  className={`flex items-center justify-center gap-2 rounded-xl border px-3 py-3 text-xs font-bold transition ${
+                    method === 'contanti'
+                      ? 'border-mint-400/50 bg-mint-600/15 text-mint-400'
+                      : 'border-ink-700 bg-ink-900 text-mist-500 hover:text-mist-300'
+                  }`}
+                >
+                  <Banknote className="w-4 h-4" />
+                  Contanti
+                </button>
+                <button
+                  onClick={() => setMethod('carta')}
+                  className={`flex items-center justify-center gap-2 rounded-xl border px-3 py-3 text-xs font-bold transition ${
+                    method === 'carta'
+                      ? 'border-brand-500/50 bg-brand-500/15 text-brand-300'
+                      : 'border-ink-700 bg-ink-900 text-mist-500 hover:text-mist-300'
+                  }`}
+                >
+                  <CreditCard className="w-4 h-4" />
+                  Carta
+                </button>
+              </div>
+            )}
+
+            {isSplitTarget && (
               <p className="text-[11px] leading-relaxed text-mist-400">
                 💳 Il metodo è quello impostato su ogni persona
                 {selectedCash > 0
@@ -859,46 +774,25 @@ export const PaymentModal: React.FC<Props> = ({
               </p>
             )}
 
-            {selectedShares.length === 0 && (
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                onClick={() => setMethod('contanti')}
-                className={`flex items-center justify-center gap-2 rounded-xl border px-3 py-3 text-xs font-bold transition ${
-                  method === 'contanti'
-                    ? 'border-mint-400/50 bg-mint-600/15 text-mint-400'
-                    : 'border-ink-700 bg-ink-900 text-mist-500 hover:text-mist-300'
-                }`}
-              >
-                <Banknote className="w-4 h-4" />
-                Contanti
-              </button>
-              <button
-                onClick={() => setMethod('carta')}
-                className={`flex items-center justify-center gap-2 rounded-xl border px-3 py-3 text-xs font-bold transition ${
-                  method === 'carta'
-                    ? 'border-brand-500/50 bg-brand-500/15 text-brand-300'
-                    : 'border-ink-700 bg-ink-900 text-mist-500 hover:text-mist-300'
-                }`}
-              >
-                <CreditCard className="w-4 h-4" />
-                Carta
-              </button>
-            </div>
-            )}
+            <div
+              className={`grid gap-3 ${
+                showAmountField && showCashField ? 'grid-cols-2' : 'grid-cols-1'
+              }`}
+            >
+              {showAmountField && (
+                <Field label="Importo da incassare">
+                  <Input
+                    type="number"
+                    inputMode="decimal"
+                    step="0.01"
+                    value={amount}
+                    onChange={(e) => setAmount(e.target.value)}
+                    className="!text-lg font-bold tnum"
+                  />
+                </Field>
+              )}
 
-            <div className="grid grid-cols-2 gap-3">
-              <Field label="Importo da incassare">
-                <Input
-                  type="number"
-                  inputMode="decimal"
-                  step="0.01"
-                  value={amount}
-                  onChange={(e) => setAmount(e.target.value)}
-                  className="!text-lg font-bold tnum"
-                />
-              </Field>
-
-              {(method === 'contanti' || selectedCash > 0) && (
+              {showCashField && (
                 <Field label="Contante ricevuto">
                   <Input
                     type="number"
@@ -913,7 +807,7 @@ export const PaymentModal: React.FC<Props> = ({
               )}
             </div>
 
-            {(method === 'contanti' || selectedCash > 0) && cashPresets.length > 0 && (
+            {showCashField && cashPresets.length > 0 && (
               <div className="flex flex-wrap gap-2">
                 {cashPresets.map((v) => (
                   <button
@@ -925,7 +819,7 @@ export const PaymentModal: React.FC<Props> = ({
                   </button>
                 ))}
                 <button
-                  onClick={() => setCashGiven(targetAmount.toFixed(2))}
+                  onClick={() => setCashGiven(cashDue.toFixed(2))}
                   className="rounded-lg bg-ink-800 border border-ink-600 px-3 py-1.5 text-xs font-bold tnum text-mist-300 hover:border-brand-500/40 hover:text-brand-300 transition"
                 >
                   Esatto
@@ -933,20 +827,11 @@ export const PaymentModal: React.FC<Props> = ({
               </div>
             )}
 
-            {(method === 'contanti' || selectedCash > 0) &&
-              Number(cashGiven) >
-                (selectedShares.length > 0 ? selectedCash : targetAmount) && (
-                <div className="rounded-lg bg-amber-600/15 border border-amber-400/30 px-3 py-2 text-xs font-bold text-amber-400">
-                  Resto da restituire:{' '}
-                  {euro(
-                    round2(
-                      Number(cashGiven) -
-                        (selectedShares.length > 0 ? selectedCash : targetAmount)
-                    )
-                  )}{' '}
-                  €
-                </div>
-              )}
+            {showCashField && changePreview > 0 && (
+              <div className="rounded-lg bg-amber-600/15 border border-amber-400/30 px-3 py-2 text-xs font-bold text-amber-400">
+                Resto da restituire: {euro(changePreview)} €
+              </div>
+            )}
 
             <Field label="Nota (opzionale)">
               <Input
@@ -972,7 +857,12 @@ export const PaymentModal: React.FC<Props> = ({
               size="lg"
               full
               onClick={handleRegisterPayment}
-              disabled={busy || targetAmount <= 0}
+              disabled={
+                busy ||
+                (mode === 'diviso' && splitMode === 'importo'
+                  ? valueNum <= 0
+                  : targetAmount <= 0)
+              }
             >
               {currentShare
                 ? `Registra pagamento ${currentShare.personLabel}`
@@ -988,8 +878,7 @@ export const PaymentModal: React.FC<Props> = ({
               Puoi registrare più pagamenti (anche con metodi diversi) sullo stesso tavolo:
               il conto si chiude quando il saldo arriva a zero.
             </p>
-          </div>
-        )}
+        </div>
 
         {/* ── Storico pagamenti del tavolo ── */}
         {liveTable && (liveTable.payments?.length || 0) > 0 && (
@@ -1034,3 +923,10 @@ export const PaymentModal: React.FC<Props> = ({
     </Modal>
   );
 };
+
+/** contante ricevuto (con fallback sull'importo) — usato per l'anteprima del resto */
+function givenPreview(cashGiven: string, value: number): number {
+  if (!cashGiven) return value;
+  const n = Number(cashGiven.replace(',', '.'));
+  return Number.isFinite(n) ? n : value;
+}

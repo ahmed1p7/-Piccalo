@@ -173,3 +173,63 @@ export function selectedCashTotal(
     }, 0)
   );
 }
+
+/**
+ * 👥 Divisione del conto PER ARTICOLI.
+ *
+ * Ogni articolo della comanda viene assegnato a una persona:
+ * la quota di ciascuno è la somma degli articoli che gli sono stati
+ * assegnati (i prodotti non assegnati restano "da assegnare").
+ *
+ * @param items   articoli del conto: { id, name, price, quantity }
+ * @param assigns mappa articoloId → indice persona (-1 = non assegnato)
+ * @returns        array di importi per persona (stessa lunghezza di `peopleCount`)
+ */
+export function splitByItems(
+  items: { id: string; price: number; quantity: number }[],
+  assigns: Record<string, number>,
+  peopleCount: number
+): number[] {
+  const out = new Array(Math.max(0, peopleCount)).fill(0);
+  for (const item of items) {
+    const who = assigns[item.id];
+    if (who === undefined || who < 0 || who >= out.length) continue;
+    const total = (Number(item.price) || 0) * (Number(item.quantity) || 0);
+    out[who] = round2(out[who] + total);
+  }
+  return out;
+}
+
+/**
+ * 👥 Ripartisce un totale equo con arrotondamento "pulito":
+ * il centesimo eccedente va sulle prime quote (1 €, 1,50 €, 1,33 €…).
+ * Utile quando si divide per 3 o 7 persone.
+ */
+export function splitEqualRemainder(total: number, people: number): number[] {
+  const n = Math.max(1, Math.floor(people));
+  const cents = Math.round((Number(total) || 0) * 100);
+  const base = Math.floor(cents / n);
+  const extra = cents - base * n;           // 0..n-1 centesimi
+  const out: number[] = [];
+  for (let i = 0; i < n; i++) {
+    out.push(round2((base + (i < extra ? 1 : 0)) / 100));
+  }
+  return out;
+}
+
+/**
+ * 📊 Quota non assegnata (articoli rimasti senza persona).
+ */
+export function unassignedAmount(
+  items: { id: string; price: number; quantity: number }[],
+  assigns: Record<string, number>
+): number {
+  let sum = 0;
+  for (const item of items) {
+    const who = assigns[item.id];
+    if (who === undefined || who < 0) {
+      sum += (Number(item.price) || 0) * (Number(item.quantity) || 0);
+    }
+  }
+  return round2(sum);
+}

@@ -1,26 +1,30 @@
+/**
+ * 🏠 Home — pannello operativo.
+ *
+ * Obiettivo 1.7.0: MENO passaggi, MENO confusione.
+ *   • 4 azioni principali grandi e leggibili (Tavoli · Cassa · Magazzino · Cucina)
+ *   • KPI compatti in una riga
+ *   • 1 solo banner di allerta (il magazzino)
+ *   • tavoli aperti + ultimi scontrini (le due cose che servono ogni minuto)
+ *   • niente FAB duplicati, niente schermate aperte inutili
+ */
+
 import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
 import {
   AlertTriangle,
   ArrowRight,
-  BarChart3,
   ChefHat,
   CreditCard,
-  FilePlus,
   Grid,
   Package,
-  PackagePlus,
   Printer,
   Receipt as ReceiptIcon,
-  RotateCcw,
-  TrendingUp,
-  Users,
-  Wallet,
+  Zap,
 } from 'lucide-react';
 import { Receipt } from '../types';
 import { ReceiptPrintModal } from './ReceiptPrintModal';
-import { PaymentModal } from './PaymentModal';
-import { Amount, Btn, Modal } from './ui';
+import { Amount, Card } from './ui';
 
 export const HomeDashboard: React.FC = () => {
   const {
@@ -29,368 +33,314 @@ export const HomeDashboard: React.FC = () => {
     setSelectedTableForCheckout,
     receipts,
     lowStockItems,
+    criticalStockItems,
     tables,
     inventory,
-    profile,
-    resetTodayTransactions,
-    resetToInitialData,
-    users,
   } = useApp();
 
   const [receiptToPrint, setReceiptToPrint] = useState<Receipt | null>(null);
-  const [showResetConfirm, setShowResetConfirm] = useState(false);
-  const [resetResult, setResetResult] = useState<string>('');
-  const [showFactoryReset, setShowFactoryReset] = useState(false);
-  const [alsoCloud, setAlsoCloud] = useState(false);
-  const [factoryBusy, setFactoryBusy] = useState(false);
-  const [factoryMessage, setFactoryMessage] = useState('');
-  const [paymentTable, setPaymentTable] = useState<(typeof tables)[0] | null>(null);
 
   if (!currentUser) return null;
   const permissions = currentUser.permissions;
-  const isAdmin = currentUser.role === 'admin';
 
-  // Calculate today's sales
+  // ── Numeri di oggi ───────────────────────────────────────────────────────
   const todayStr = new Date().toISOString().substring(0, 10);
   const todayReceipts = receipts.filter((r) => r.date.startsWith(todayStr));
-  const totalRevenueToday = todayReceipts.reduce((sum, r) => sum + r.totalAmount, 0);
-  const totalCashToday = todayReceipts.reduce((sum, r) => sum + r.cashAmount, 0);
-  const totalCardToday = todayReceipts.reduce((sum, r) => sum + r.cardAmount, 0);
-  const averageTicket = todayReceipts.length > 0 ? totalRevenueToday / todayReceipts.length : 0;
+  const totalRevenueToday = todayReceipts.reduce((s, r) => s + r.totalAmount, 0);
+  const totalCashToday = todayReceipts.reduce((s, r) => s + r.cashAmount, 0);
+  const totalCardToday = todayReceipts.reduce((s, r) => s + r.cardAmount, 0);
 
   const activeTables = tables.filter(
-    (t) => t.status === 'occupato' || t.status === 'in_conto' || (typeof t.billAmount === 'number' && t.billAmount > 0)
+    (t) =>
+      t.status === 'occupato' ||
+      t.status === 'in_conto' ||
+      (typeof t.billAmount === 'number' && t.billAmount > 0)
   );
-  const totalTablesAmount = activeTables.reduce((sum, t) => sum + (t.billAmount || 0), 0);
+  const totalTablesAmount = activeTables.reduce((s, t) => s + (t.billAmount || 0), 0);
 
-  const handleCheckoutTable = (table: (typeof tables)[0]) => {
-    setSelectedTableForCheckout(table);
+  const stockAlerts = criticalStockItems.length + lowStockItems.length;
+
+  const openTable = (tableId: string) => {
+    const tbl = tables.find((t) => t.id === tableId);
+    if (!tbl) return;
+    setSelectedTableForCheckout(tbl);
     setActiveView('cassa');
   };
 
+  // ── Azioni principali (4 + vendita rapida) ───────────────────────────────
+  const actions = [
+    {
+      key: 'tavoli',
+      label: 'Tavoli',
+      hint: `${activeTables.length} attivi`,
+      icon: Grid,
+      tone: 'brand',
+      show: permissions.canAccessTavoli,
+      onClick: () => setActiveView('tavoli'),
+    },
+    {
+      key: 'cassa',
+      label: 'Cassa',
+      hint: 'Incassa · dividi il conto',
+      icon: CreditCard,
+      tone: 'mint',
+      show: permissions.canAccessCassa,
+      onClick: () => setActiveView('cassa'),
+    },
+    {
+      key: 'magazzino',
+      label: 'Magazzino',
+      hint: `${inventory.length} articoli · 2 magazzini`,
+      icon: Package,
+      tone: 'amber',
+      show: permissions.canAccessMagazzino,
+      onClick: () => setActiveView('magazzino'),
+    },
+    {
+      key: 'cucina',
+      label: 'Cucina',
+      hint: 'Ordini e dispensa',
+      icon: ChefHat,
+      tone: 'violet',
+      show: permissions.canAccessCucina,
+      onClick: () => setActiveView('cucina'),
+    },
+  ].filter((a) => a.show);
+
+  const toneClasses: Record<string, { bg: string; border: string; text: string }> = {
+    brand: {
+      bg: 'bg-brand-500/10',
+      border: 'border-brand-500/25',
+      text: 'text-brand-300',
+    },
+    mint: {
+      bg: 'bg-mint-600/12',
+      border: 'border-mint-400/25',
+      text: 'text-mint-400',
+    },
+    amber: {
+      bg: 'bg-amber-600/12',
+      border: 'border-amber-400/25',
+      text: 'text-amber-400',
+    },
+    violet: {
+      bg: 'bg-violet-400/12',
+      border: 'border-violet-400/25',
+      text: 'text-violet-400',
+    },
+  };
+
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6 animate-fadeIn">
-      {/* Shift Header & KPI Strip */}
-      <div className="bg-ink-850 border border-ink-800 rounded-2xl p-5 sm:p-6 shadow-sm">
-        <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4 pb-5 border-b border-ink-800/80">
-          <div>
-            <div className="text-xs text-mist-500 font-medium">
+    <div className="max-w-7xl mx-auto px-3 sm:px-6 py-4 sm:py-5 space-y-4 sm:space-y-5 animate-fadeIn">
+      {/* ── Intestazione + azioni rapide ── */}
+      <Card className="p-4 sm:p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-[11px] text-mist-500 font-medium">
               {new Date().toLocaleDateString('it-IT', {
                 weekday: 'long',
                 day: 'numeric',
                 month: 'long',
-                year: 'numeric',
               })}
             </div>
-            <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight mt-0.5">
+            <h1 className="text-xl sm:text-2xl font-bold text-mist-100 tracking-tight mt-0.5">
               Bentornato, {currentUser.displayName}
             </h1>
-            <p className="text-xs text-mist-500 mt-0.5">
-              Pannello di controllo operativo per cassa, tavoli e magazzino.
-            </p>
           </div>
 
-          {/* Quick Date and Shift summary */}
-          <div className="flex items-center gap-2 flex-wrap">
+          {permissions.canAccessCassa && (
             <button
-              onClick={() => setActiveView('tavoli')}
-              className="px-3.5 py-2 rounded-xl bg-ink-800 hover:bg-ink-700 text-xs font-semibold text-mist-100 border border-ink-700/80 flex items-center gap-2 transition-colors"
+              onClick={() => {
+                setSelectedTableForCheckout(null);
+                setActiveView('cassa');
+              }}
+              className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-brand-500 hover:bg-brand-400 text-ink-950 text-xs font-bold transition-all active:scale-95 shadow-sm shadow-brand-500/20"
             >
-              <Grid className="w-3.5 h-3.5 text-brand-400" />
-              <span>{activeTables.length} Tavoli Occupati</span>
+              <Zap className="w-4 h-4" />
+              Vendita rapida
             </button>
-            <button
-              onClick={() => setActiveView('cassa')}
-              className="px-3.5 py-2 rounded-xl bg-brand-500 hover:bg-brand-400 text-ink-950 text-xs font-bold flex items-center gap-2 transition-colors shadow-sm shadow-brand-500/20"
-            >
-              <CreditCard className="w-3.5 h-3.5" />
-              <span>Nuovo Incasso</span>
-            </button>
-            {/* 👥 Personale — creazione account dipendenti (solo admin) */}
-            {isAdmin && (
-              <button
-                onClick={() => setActiveView('utenti')}
-                className="px-3.5 py-2 rounded-xl bg-ink-800 hover:bg-ink-700 text-mist-100 border border-ink-600 text-xs font-bold flex items-center gap-2 transition-colors"
-                title="Crea e gestisci gli account dei dipendenti"
-              >
-                <Users className="w-3.5 h-3.5 text-brand-300" />
-                <span>Personale ({users.length})</span>
-              </button>
-            )}
-            {/* 🔄 Azzera giornata (solo admin) */}
-            {isAdmin && (
-              <button
-                onClick={() => setShowResetConfirm(true)}
-                className="px-3.5 py-2 rounded-xl bg-amber-600/90 hover:bg-amber-600 text-white text-xs font-bold flex items-center gap-2 transition-colors"
-                title="Azzera le transazioni della giornata corrente"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>Azzera Giornata</span>
-              </button>
-            )}
-          </div>
+          )}
         </div>
 
-        {/* 4-column KPI strip */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 pt-5">
-          <div className="bg-ink-900/60 p-3.5 rounded-xl border border-ink-800/80">
-            <div className="text-[11px] font-medium text-mist-500">Incasso di Oggi</div>
-            <div className="text-2xl font-bold font-mono text-mint-400 mt-1">
-              {totalRevenueToday.toFixed(2)}{' '}
-              <span className="text-sm font-normal text-mist-500">€</span>
+        {/* KPI compatti */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+          <div className="rounded-xl border border-ink-700 bg-ink-900/60 px-3 py-2.5">
+            <div className="text-[10px] font-medium text-mist-500">Incasso oggi</div>
+            <div className="mt-0.5">
+              <Amount value={totalRevenueToday} size="lg" tone="mint" />
             </div>
-            <div className="text-[10px] text-mist-500 mt-1 font-mono">
-              {todayReceipts.length} scontrini emessi
-            </div>
-          </div>
-
-          <div className="bg-ink-900/60 p-3.5 rounded-xl border border-ink-800/80">
-            <div className="text-[11px] font-medium text-mist-500">Contanti in Cassa</div>
-            <div className="text-2xl font-bold font-mono text-white mt-1">
-              {totalCashToday.toFixed(2)}{' '}
-              <span className="text-sm font-normal text-mist-500">€</span>
-            </div>
-            <div className="text-[10px] text-mist-500 mt-1 font-mono">
-              {totalRevenueToday > 0 ? ((totalCashToday / totalRevenueToday) * 100).toFixed(0) : 0}% del totale
+            <div className="text-[10px] text-mist-500 mt-0.5 font-mono">
+              {todayReceipts.length} scontrini
             </div>
           </div>
 
-          <div className="bg-ink-900/60 p-3.5 rounded-xl border border-ink-800/80">
-            <div className="text-[11px] font-medium text-mist-500">Pagamenti Carta / POS</div>
-            <div className="text-2xl font-bold font-mono text-white mt-1">
-              {totalCardToday.toFixed(2)}{' '}
-              <span className="text-sm font-normal text-mist-500">€</span>
+          <div className="rounded-xl border border-ink-700 bg-ink-900/60 px-3 py-2.5">
+            <div className="text-[10px] font-medium text-mist-500">Contanti</div>
+            <div className="mt-0.5">
+              <Amount value={totalCashToday} size="lg" />
             </div>
-            <div className="text-[10px] text-mist-500 mt-1 font-mono">
-              {totalRevenueToday > 0 ? ((totalCardToday / totalRevenueToday) * 100).toFixed(0) : 0}% del totale
+            <div className="text-[10px] text-mist-500 mt-0.5 font-mono">
+              {totalRevenueToday > 0
+                ? `${Math.round((totalCashToday / totalRevenueToday) * 100)}% del totale`
+                : '—'}
             </div>
           </div>
 
-          <div className="bg-ink-900/60 p-3.5 rounded-xl border border-ink-800/80">
-            <div className="text-[11px] font-medium text-mist-500">Importo Aperto sui Tavoli</div>
-            <div className="text-2xl font-bold font-mono text-amber-400 mt-1">
-              {totalTablesAmount.toFixed(2)}{' '}
-              <span className="text-sm font-normal text-mist-500">€</span>
+          <div className="rounded-xl border border-ink-700 bg-ink-900/60 px-3 py-2.5">
+            <div className="text-[10px] font-medium text-mist-500">Carta / POS</div>
+            <div className="mt-0.5">
+              <Amount value={totalCardToday} size="lg" />
             </div>
-            <div className="text-[10px] text-mist-500 mt-1 font-mono">
+            <div className="text-[10px] text-mist-500 mt-0.5 font-mono">
+              {totalRevenueToday > 0
+                ? `${Math.round((totalCardToday / totalRevenueToday) * 100)}% del totale`
+                : '—'}
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-ink-700 bg-ink-900/60 px-3 py-2.5">
+            <div className="text-[10px] font-medium text-mist-500">Aperto ai tavoli</div>
+            <div className="mt-0.5">
+              <Amount value={totalTablesAmount} size="lg" tone="amber" />
+            </div>
+            <div className="text-[10px] text-mist-500 mt-0.5 font-mono">
               su {activeTables.length} tavoli attivi
             </div>
           </div>
         </div>
+      </Card>
+
+      {/* ── Azioni principali ── */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+        {actions.map((a) => {
+          const tone = toneClasses[a.tone];
+          const Icon = a.icon;
+          return (
+            <button
+              key={a.key}
+              onClick={a.onClick}
+              className="group flex items-center gap-3 rounded-2xl border border-ink-800 bg-ink-850 hover:border-ink-700 transition-all active:scale-[0.99] px-3.5 py-3.5 text-left"
+            >
+              <div
+                className={`h-10 w-10 shrink-0 rounded-xl border ${tone.bg} ${tone.border} flex items-center justify-center ${tone.text}`}
+              >
+                <Icon className="w-5 h-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="text-sm font-bold text-mist-100 group-hover:text-brand-300 transition-colors truncate">
+                  {a.label}
+                </div>
+                <div className="text-[11px] text-mist-500 truncate">{a.hint}</div>
+              </div>
+              <ArrowRight className="w-4 h-4 text-mist-500 group-hover:text-brand-300 group-hover:translate-x-0.5 transition-all shrink-0" />
+            </button>
+          );
+        })}
       </div>
 
-      {/* Low stock warning banner if any items are under minimum */}
-      {lowStockItems.length > 0 && permissions.canAccessMagazzino && (
-        <div
+      {/* ── Banner allerte magazzino ── */}
+      {stockAlerts > 0 && permissions.canAccessMagazzino && (
+        <button
           onClick={() => setActiveView('magazzino')}
-          className="flex items-center justify-between p-4 rounded-xl bg-amber-950/30 border border-amber-500/30 text-amber-200 cursor-pointer hover:bg-amber-950/40 transition-colors shadow-sm"
+          className="w-full flex items-center justify-between gap-3 p-3.5 rounded-xl bg-amber-600/10 border border-amber-400/30 text-left hover:bg-amber-600/15 transition-colors"
         >
-          <div className="flex items-center gap-3">
-            <div className="w-8 h-8 rounded-lg bg-amber-500/20 flex items-center justify-center text-amber-400 shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-amber-400/15 flex items-center justify-center text-amber-400 shrink-0">
               <AlertTriangle className="w-4 h-4" />
             </div>
-            <div>
-              <div className="font-semibold text-xs text-amber-300">
-                Allerta Scorta Minima: {lowStockItems.length} articol
-                {lowStockItems.length === 1 ? 'o' : 'i'} da riordinare
+            <div className="min-w-0">
+              <div className="text-xs font-bold text-amber-400">
+                {criticalStockItems.length > 0 && (
+                  <span>{criticalStockItems.length} esauriti · </span>
+                )}
+                {lowStockItems.length > 0 && <span>{lowStockItems.length} in esaurimento</span>}
               </div>
-              <div className="text-[11px] text-amber-300/70 font-mono">
-                {lowStockItems.map((i) => i.name).slice(0, 4).join(', ')}
-                {lowStockItems.length > 4 ? '...' : ''}
+              <div className="text-[11px] text-mist-500 truncate">
+                {[...criticalStockItems, ...lowStockItems]
+                  .map((i) => i.name)
+                  .slice(0, 5)
+                  .join(', ')}
+                {stockAlerts > 5 ? '…' : ''}
               </div>
             </div>
           </div>
-          <span className="flex items-center gap-1 text-xs font-semibold text-amber-400">
-            Controlla Magazzino <ArrowRight className="w-3.5 h-3.5" />
+          <span className="flex items-center gap-1 text-xs font-semibold text-amber-400 shrink-0">
+            Magazzino <ArrowRight className="w-3.5 h-3.5" />
           </span>
-        </div>
+        </button>
       )}
 
-      {/* 4 PRIMARY OPERATIONAL LAUNCH TILES */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {/* TAVOLI */}
-        {permissions.canAccessTavoli && (
-          <button
-            onClick={() => setActiveView('tavoli')}
-            className="p-5 rounded-2xl bg-ink-850 border border-ink-800 hover:border-ink-700 text-left transition-all duration-200 shadow-sm flex flex-col justify-between min-h-[170px] group"
-          >
-            <div className="flex items-center justify-between">
-              <div className="w-10 h-10 rounded-xl bg-brand-500/10 border border-brand-500/20 flex items-center justify-center text-brand-400 group-hover:bg-brand-500/20 transition-colors">
-                <Grid className="w-5 h-5" />
-              </div>
-              <span className="text-[11px] font-mono font-medium text-mist-500">
-                {tables.length} Tavoli
-              </span>
-            </div>
-            <div className="mt-4">
-              <h3 className="font-bold text-white text-base group-hover:text-brand-300 transition-colors">
-                Mappa Tavoli
-              </h3>
-              <p className="text-xs text-mist-500 mt-0.5">
-                Imposta conti, modifica importi e invia al punto cassa.
-              </p>
-            </div>
-            <div className="mt-3 pt-3 border-t border-ink-800/80 flex items-center justify-between text-xs font-medium text-brand-400">
-              <span>Gestisci Tavoli</span>
-              <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-1 transition-transform" />
-            </div>
-          </button>
-        )}
-
-        {/* CASSA & CONTO */}
-        {permissions.canAccessCassa && (
-          <button
-            onClick={() => setActiveView('cassa')}
-            className="p-5 rounded-2xl bg-ink-850 border border-ink-800 hover:border-ink-700 text-left transition-all duration-200 shadow-sm flex flex-col justify-between min-h-[170px] group"
-          >
-            <div className="flex items-center justify-between">
-              <div className="w-10 h-10 rounded-xl bg-mint-500/10 border border-mint-500/20 flex items-center justify-center text-mint-400 group-hover:bg-mint-500/20 transition-colors">
-                <CreditCard className="w-5 h-5" />
-              </div>
-              <span className="text-[11px] font-mono font-medium text-mint-400">
-                Veloce &amp; Resto
-              </span>
-            </div>
-            <div className="mt-4">
-              <h3 className="font-bold text-white text-base group-hover:text-mint-300 transition-colors">
-                Cassa &amp; Conto
-              </h3>
-              <p className="text-xs text-mist-500 mt-0.5">
-                Calcolo resto, mancante, divisione conto e stampa scontrino.
-              </p>
-            </div>
-            <div className="mt-3 pt-3 border-t border-ink-800/80 flex items-center justify-between text-xs font-medium text-mint-400">
-              <span>Apri Cassa</span>
-              <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-1 transition-transform" />
-            </div>
-          </button>
-        )}
-
-        {/* MAGAZZINO */}
-        {permissions.canAccessMagazzino && (
-          <button
-            onClick={() => setActiveView('magazzino')}
-            className="p-5 rounded-2xl bg-ink-850 border border-ink-800 hover:border-ink-700 text-left transition-all duration-200 shadow-sm flex flex-col justify-between min-h-[170px] group"
-          >
-            <div className="flex items-center justify-between">
-              <div className="w-10 h-10 rounded-xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-400 group-hover:bg-amber-500/20 transition-colors">
-                <Package className="w-5 h-5" />
-              </div>
-              <span className="text-[11px] font-mono font-medium text-mist-500">
-                {inventory.length} Articoli
-              </span>
-            </div>
-            <div className="mt-4">
-              <h3 className="font-bold text-white text-base group-hover:text-amber-300 transition-colors">
-                Magazzino &amp; Scorte
-              </h3>
-              <p className="text-xs text-mist-500 mt-0.5">
-                Materiali grezzi, prodotti, carichi, scarichi e fornitori.
-              </p>
-            </div>
-            <div className="mt-3 pt-3 border-t border-ink-800/80 flex items-center justify-between text-xs font-medium text-amber-400">
-              <span>Vedi Scorte</span>
-              <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-1 transition-transform" />
-            </div>
-          </button>
-        )}
-
-        {/* DISPENSA CUCINA */}
-        {permissions.canAccessCucina && (
-          <button
-            onClick={() => setActiveView('cucina')}
-            className="p-5 rounded-2xl bg-ink-850 border border-ink-800 hover:border-ink-700 text-left transition-all duration-200 shadow-sm flex flex-col justify-between min-h-[170px] group"
-          >
-            <div className="flex items-center justify-between">
-              <div className="w-10 h-10 rounded-xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-400 group-hover:bg-amber-500/20 transition-colors">
-                <ChefHat className="w-5 h-5" />
-              </div>
-              <span className="text-[11px] font-mono font-medium text-mist-500">
-                Cucina
-              </span>
-            </div>
-            <div className="mt-4">
-              <h3 className="font-bold text-white text-base group-hover:text-amber-300 transition-colors">
-                Dispensa Cucina
-              </h3>
-              <p className="text-xs text-mist-500 mt-0.5">
-                Ingredienti, scorte alimentari e scarico rapido preparazioni.
-              </p>
-            </div>
-            <div className="mt-3 pt-3 border-t border-ink-800/80 flex items-center justify-between text-xs font-medium text-amber-400">
-              <span>Apri Dispensa</span>
-              <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-1 transition-transform" />
-            </div>
-          </button>
-        )}
-      </div>
-
-      {/* TWO SECTIONS: LIVE OCCUPIED TABLES & RECENT RECEIPTS AUDIT */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Section 1: Active Tables live card */}
-        <div className="bg-ink-850 border border-ink-800 rounded-2xl p-5 shadow-sm space-y-4">
-          <div className="flex items-center justify-between pb-3 border-b border-ink-800/80">
+      {/* ── Tavoli aperti + ultimi scontrini ── */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <Card className="p-4 sm:p-5 space-y-3">
+          <div className="flex items-center justify-between pb-2.5 border-b border-ink-800/80">
             <div className="flex items-center gap-2">
-              <Grid className="w-4 h-4 text-brand-400" />
-              <h2 className="text-sm font-bold text-white">Tavoli con Conto Aperto</h2>
+              <Grid className="w-4 h-4 text-brand-300" />
+              <h2 className="text-sm font-bold text-mist-100">Conti aperti</h2>
             </div>
             <button
               onClick={() => setActiveView('tavoli')}
-              className="text-xs font-semibold text-brand-400 hover:text-brand-300 flex items-center gap-1"
+              className="text-xs font-semibold text-brand-300 hover:text-brand-400 flex items-center gap-1"
             >
-              Tutti i Tavoli <ArrowRight className="w-3 h-3" />
+              Tutti <ArrowRight className="w-3 h-3" />
             </button>
           </div>
 
           {activeTables.length === 0 ? (
-            <div className="text-center py-10 space-y-2">
-              <div className="w-10 h-10 mx-auto rounded-xl bg-ink-900 flex items-center justify-center text-ink-500">
+            <div className="text-center py-8 space-y-2">
+              <div className="w-10 h-10 mx-auto rounded-xl bg-ink-900 flex items-center justify-center text-mist-500">
                 <Grid className="w-5 h-5" />
               </div>
-              <p className="text-xs text-mist-500">Nessun tavolo attualmente occupato</p>
+              <p className="text-xs text-mist-500">Nessun tavolo con conto aperto</p>
               <button
                 onClick={() => setActiveView('tavoli')}
-                className="text-xs font-semibold text-brand-400 hover:underline inline-block mt-1"
+                className="text-xs font-semibold text-brand-300 hover:underline inline-block"
               >
-                Apri un nuovo tavolo
+                Apri i tavoli
               </button>
             </div>
           ) : (
-            <div className="space-y-2.5 max-h-[300px] overflow-y-auto pr-1">
+            <div className="space-y-2 max-h-[320px] overflow-y-auto pr-1">
               {activeTables.map((tbl) => {
                 const amt = typeof tbl.billAmount === 'number' ? tbl.billAmount : 0;
+                const paid = (tbl.payments || []).reduce((s, p) => s + p.amount, 0);
+                const left = Math.max(0, amt - paid);
                 return (
                   <div
                     key={tbl.id}
-                    className="p-3 rounded-xl bg-ink-900/70 border border-ink-800/80 flex items-center justify-between hover:border-ink-700 transition-colors"
+                    className="p-3 rounded-xl bg-ink-900/70 border border-ink-800/80 flex items-center justify-between gap-2 hover:border-ink-700 transition-colors"
                   >
-                    <div>
+                    <div className="min-w-0">
                       <div className="flex items-center gap-2">
-                        <span className="font-bold text-sm text-white">{tbl.name}</span>
-                        <span className="text-[10px] font-mono text-mist-500">
-                          {tbl.coversCount || tbl.seats} coperti
+                        <span className="font-bold text-sm text-mist-100 truncate">
+                          {tbl.name}
+                        </span>
+                        <span className="text-[10px] font-mono text-mist-500 shrink-0">
+                          {tbl.coversCount || tbl.seats} cop.
                         </span>
                       </div>
                       {tbl.notes && (
-                        <div className="text-[11px] text-mist-500 truncate max-w-[200px]">
+                        <div className="text-[11px] text-mist-500 truncate max-w-[220px]">
                           {tbl.notes}
                         </div>
                       )}
                     </div>
 
-                    <div className="flex items-center gap-3">
+                    <div className="flex items-center gap-2.5 shrink-0">
                       <div className="text-right">
                         <div className="text-sm font-bold font-mono text-amber-400">
                           {amt.toFixed(2)} €
                         </div>
-                        <div className="text-[10px] text-mist-500 uppercase font-mono">
-                          {tbl.status === 'in_conto' ? 'In Conto' : 'Attivo'}
-                        </div>
+                        {paid > 0 && (
+                          <div className="text-[10px] text-mist-500 font-mono">
+                            {left.toFixed(2)} € da incassare
+                          </div>
+                        )}
                       </div>
 
                       <button
-                        onClick={() => handleCheckoutTable(tbl)}
-                        className="py-1.5 px-3 rounded-lg bg-mint-500/20 hover:bg-mint-500/30 text-mint-300 border border-mint-500/30 text-xs font-semibold transition-colors"
+                        onClick={() => openTable(tbl.id)}
+                        className="py-1.5 px-3 rounded-lg bg-mint-600/20 hover:bg-mint-600/30 text-mint-400 border border-mint-400/30 text-xs font-semibold transition-colors"
                       >
                         Incassa
                       </button>
@@ -400,49 +350,48 @@ export const HomeDashboard: React.FC = () => {
               })}
             </div>
           )}
-        </div>
+        </Card>
 
-        {/* Section 2: Recent Receipts */}
-        <div className="bg-ink-850 border border-ink-800 rounded-2xl p-5 shadow-sm space-y-4">
-          <div className="flex items-center justify-between pb-3 border-b border-ink-800/80">
+        <Card className="p-4 sm:p-5 space-y-3">
+          <div className="flex items-center justify-between pb-2.5 border-b border-ink-800/80">
             <div className="flex items-center gap-2">
               <ReceiptIcon className="w-4 h-4 text-mint-400" />
-              <h2 className="text-sm font-bold text-white">Ultimi Scontrini Emessi</h2>
+              <h2 className="text-sm font-bold text-mist-100">Ultimi scontrini</h2>
             </div>
             <button
               onClick={() => setActiveView('report')}
               className="text-xs font-semibold text-mint-400 hover:text-mint-300 flex items-center gap-1"
             >
-              Report Completo <ArrowRight className="w-3 h-3" />
+              Report <ArrowRight className="w-3 h-3" />
             </button>
           </div>
 
           {receipts.length === 0 ? (
-            <div className="text-center py-10 space-y-2">
-              <div className="w-10 h-10 mx-auto rounded-xl bg-ink-900 flex items-center justify-center text-ink-500">
+            <div className="text-center py-8 space-y-2">
+              <div className="w-10 h-10 mx-auto rounded-xl bg-ink-900 flex items-center justify-center text-mist-500">
                 <ReceiptIcon className="w-5 h-5" />
               </div>
               <p className="text-xs text-mist-500">Nessuno scontrino emesso finora</p>
             </div>
           ) : (
-            <div className="space-y-2 max-h-[300px] overflow-y-auto pr-1">
+            <div className="space-y-2 max-h-[320px] overflow-y-auto pr-1">
               {[...receipts]
                 .sort(
                   (a, b) =>
                     new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime()
                 )
-                .slice(0, 5)
+                .slice(0, 6)
                 .map((r) => (
                   <div
                     key={r.id}
-                    className="p-3 rounded-xl bg-ink-900/70 border border-ink-800/80 flex items-center justify-between hover:border-ink-700 transition-colors"
+                    className="p-3 rounded-xl bg-ink-900/70 border border-ink-800/80 flex items-center justify-between gap-2 hover:border-ink-700 transition-colors"
                   >
-                    <div>
+                    <div className="min-w-0">
                       <div className="flex items-center gap-2">
-                        <span className="font-mono text-xs font-bold text-white">
+                        <span className="font-mono text-xs font-bold text-mist-100">
                           {r.receiptNumber}
                         </span>
-                        <span className="text-[10px] text-mist-500">
+                        <span className="text-[10px] text-mist-500 truncate">
                           {r.tableName || 'Banco'}
                         </span>
                       </div>
@@ -455,19 +404,17 @@ export const HomeDashboard: React.FC = () => {
                         </span>
                         <span>•</span>
                         <span className="capitalize">{r.paymentMethod}</span>
-                        <span>•</span>
-                        <span>{r.cashierName}</span>
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2.5">
+                    <div className="flex items-center gap-2.5 shrink-0">
                       <span className="font-mono text-sm font-bold text-mint-400">
                         {r.totalAmount.toFixed(2)} €
                       </span>
                       <button
                         onClick={() => setReceiptToPrint(r)}
                         title="Stampa / Visualizza scontrino"
-                        className="p-1.5 rounded-lg text-mist-500 hover:text-white hover:bg-ink-800 transition-colors"
+                        className="p-1.5 rounded-lg text-mist-500 hover:text-mist-100 hover:bg-ink-800 transition-colors"
                       >
                         <Printer className="w-3.5 h-3.5" />
                       </button>
@@ -476,191 +423,15 @@ export const HomeDashboard: React.FC = () => {
                 ))}
             </div>
           )}
-        </div>
+        </Card>
       </div>
 
-      {/* FLOATING QUICK ACTIONS BAR FOR PEAK HOURS (User Request) */}
-      <div className="fixed fab-bottom right-6 z-30 flex items-center gap-3">
-        {permissions.canAccessMagazzino && (
-          <button
-            onClick={() => setActiveView('magazzino')}
-            className="flex items-center gap-2 px-4 py-2.5 rounded-full bg-ink-900/95 hover:bg-ink-800 text-mist-100 border border-ink-700/80 text-xs font-semibold shadow-xl backdrop-blur-md transition-all active:scale-95 cursor-pointer hover:border-amber-500/50"
-          >
-            <PackagePlus className="w-4 h-4 text-amber-400" />
-            <span className="hidden sm:inline">Aggiorna Magazzino</span>
-          </button>
-        )}
-
-        {permissions.canAccessCassa && (
-          <button
-            onClick={() => {
-              setSelectedTableForCheckout(null);
-              setActiveView('cassa');
-            }}
-            className="flex items-center gap-2 px-5 py-2.5 rounded-full bg-brand-500 hover:bg-brand-400 text-ink-950 text-xs font-bold shadow-xl shadow-brand-500/25 transition-all active:scale-95 cursor-pointer"
-          >
-            <FilePlus className="w-4 h-4" />
-            <span>Nuova Fattura</span>
-          </button>
-        )}
-      </div>
-
-      {/* Print receipt modal if selected */}
+      {/* Stampa scontrino */}
       {receiptToPrint && (
         <ReceiptPrintModal
           receipt={receiptToPrint}
           onClose={() => setReceiptToPrint(null)}
         />
-      )}
-
-      {/* 🆕 Modal تأكيد تصفير اليوم */}
-      {/* 🧹 RIPRISTINO DI FABBRICA — azzera tutto, zero dati */}
-      <Modal
-        open={showFactoryReset}
-        onClose={() => {
-          setShowFactoryReset(false);
-          setFactoryMessage('');
-          setAlsoCloud(false);
-        }}
-        title="Ripristino di fabbrica"
-        subtitle="Cancella tutti i dati da questo dispositivo"
-        size="md"
-      >
-        <div className="space-y-4">
-          <div className="rounded-xl bg-rose-600/10 border border-rose-400/30 px-4 py-3">
-            <p className="text-xs font-bold text-rose-400">Cosa verrà cancellato</p>
-            <ul className="mt-2 space-y-1 text-xs text-mist-300 list-disc pl-4">
-              <li>Tutti gli account (incluso quello dell&apos;amministratore)</li>
-              <li>Tutti i tavoli e gli ordini aperti</li>
-              <li>Magazzino, carichi e scarichi</li>
-              <li>Tutti gli scontrini e lo storico incassi</li>
-              <li>Dati del ristorante (nome, partita IVA, Wi-Fi)</li>
-            </ul>
-            <p className="mt-2.5 text-xs font-semibold text-mist-100">
-              L&apos;app NON ricreerà nessun dato di esempio: resterà
-              completamente vuota e tornerà alla configurazione iniziale.
-            </p>
-          </div>
-
-          <label className="flex items-start gap-3 rounded-xl border border-ink-700 bg-ink-900 px-3.5 py-3 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={alsoCloud}
-              onChange={(e) => setAlsoCloud(e.target.checked)}
-              className="mt-0.5 h-4 w-4 rounded border-ink-600 bg-ink-950 accent-rose-500"
-            />
-            <span className="text-xs leading-relaxed text-mist-300">
-              <strong className="text-mist-100">Cancella anche i dati nel cloud</strong>
-              <br />
-              Rimuove i dati condivisi da <em>tutti</em> i dispositivi collegati.
-              Lascia deselezionato per azzerare solo questo telefono.
-            </span>
-          </label>
-
-          {factoryMessage && (
-            <div className="rounded-xl bg-ink-800 border border-ink-600 px-3.5 py-2.5 text-xs font-semibold text-mist-100">
-              {factoryMessage}
-            </div>
-          )}
-
-          <div className="flex justify-end gap-2">
-            <Btn
-              variant="ghost"
-              onClick={() => {
-                setShowFactoryReset(false);
-                setFactoryMessage('');
-                setAlsoCloud(false);
-              }}
-            >
-              Annulla
-            </Btn>
-            <Btn
-              variant="danger"
-              disabled={factoryBusy}
-              onClick={async () => {
-                setFactoryBusy(true);
-                const res = await resetToInitialData(alsoCloud);
-                setFactoryBusy(false);
-                if (res.success) {
-                  setFactoryMessage(
-                    alsoCloud
-                      ? '✅ Tutto azzerato: dispositivo e cloud.'
-                      : '✅ Tutto azzerato su questo dispositivo.'
-                  );
-                  setTimeout(() => {
-                    setShowFactoryReset(false);
-                    setFactoryMessage('');
-                  }, 1800);
-                } else {
-                  setFactoryMessage(res.message || 'Operazione non riuscita.');
-                }
-              }}
-            >
-              {factoryBusy ? 'Cancellazione…' : 'Azzera tutto'}
-            </Btn>
-          </div>
-        </div>
-      </Modal>
-
-      {showResetConfirm && (
-        <div className="fixed inset-0 z-50 bg-ink-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-ink-900 border border-amber-500/40 rounded-3xl max-w-md w-full p-6 shadow-2xl">
-            <div className="flex items-center gap-3 mb-4">
-              <div className="w-12 h-12 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-center">
-                <RotateCcw className="w-6 h-6 text-amber-400" />
-              </div>
-              <div>
-                <h3 className="font-bold text-white text-base">Azzera Giornata</h3>
-                <p className="text-xs text-mist-500">Conferma azione di chiusura giornata</p>
-              </div>
-            </div>
-
-            <div className="bg-amber-950/30 border border-amber-700/40 rounded-xl p-3 mb-4">
-              <p className="text-xs text-amber-200">
-                ⚠️ Questa azione eliminerà:
-              </p>
-              <ul className="text-xs text-mist-300 mt-2 space-y-1 pl-4 list-disc">
-                <li>Tutti gli scontrini emessi <strong>oggi</strong> ({todayReceipts.length})</li>
-                <li>Reset di tutti i tavoli a "Libero"</li>
-                <li>Conti aperti azzerati</li>
-              </ul>
-              <p className="text-xs text-mint-300 mt-2">
-                ✅ Il magazzino e lo storico dei giorni precedenti saranno mantenuti.
-              </p>
-            </div>
-
-            {resetResult && (
-              <div className="mb-4 p-3 rounded-xl bg-mint-950/40 border border-mint-500/40 text-mint-300 text-xs font-medium">
-                {resetResult}
-              </div>
-            )}
-
-            <div className="flex gap-2">
-              <button
-                onClick={() => {
-                  setShowResetConfirm(false);
-                  setResetResult('');
-                }}
-                className="flex-1 py-2.5 rounded-xl bg-ink-800 hover:bg-ink-700 text-mist-300 font-semibold text-xs transition-colors"
-              >
-                Annulla
-              </button>
-              <button
-                onClick={() => {
-                  const result = resetTodayTransactions();
-                  setResetResult(`✅ Giornata azzerata: ${result.deletedReceipts} scontrini eliminati, ${result.resetTables} tavoli liberati.`);
-                  setTimeout(() => {
-                    setShowResetConfirm(false);
-                    setResetResult('');
-                  }, 3000);
-                }}
-                className="flex-1 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-ink-950 font-bold text-xs transition-colors"
-              >
-                Conferma Azzera
-              </button>
-            </div>
-          </div>
-        </div>
       )}
     </div>
   );

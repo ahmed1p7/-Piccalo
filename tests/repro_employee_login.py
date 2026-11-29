@@ -16,7 +16,19 @@ from playwright.sync_api import sync_playwright
 HOST = "http://127.0.0.1:9000"
 NS = "?ns=demo-sea-pos-default-rtdb"
 BASE = "http://127.0.0.1:4176/"
-CHROME = "/root/.cache/ms-playwright/chromium-1243/chrome-linux/chrome"
+def _find_chrome():
+    """Il percorso di Chromium cambia tra le versioni di Playwright."""
+    import glob
+    import os
+    candidates = sorted(glob.glob("/root/.cache/ms-playwright/chromium-*/chrome-linux*/chrome"))
+    candidates += ["/usr/local/bin/chromium", "/usr/bin/chromium", "/usr/local/bin/google-chrome"]
+    for c in candidates:
+        if os.path.exists(c):
+            return c
+    raise RuntimeError("Chromium non trovato")
+
+
+CHROME = _find_chrome()
 
 OLD_ADMIN = {
     "id": "user_admin",

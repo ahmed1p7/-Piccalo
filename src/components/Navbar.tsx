@@ -15,6 +15,8 @@ import {
   Users,
   Waves,
   Wifi,
+  MoreHorizontal,
+  Settings,
 } from 'lucide-react';
 import { ActiveView } from '../context/AppContext';
 import { BackupModal } from './BackupModal';
@@ -24,6 +26,14 @@ import { SyncModal } from './SyncModal';
 import { DesktopSidebar } from './DesktopSidebar';
 import { useKeyboardShortcuts, ShortcutMap } from '../utils/useShortcuts';
 
+/** 📝 Descrizioni brevi nel foglio "Altro" (mobile) */
+const MORE_DESCRIPTIONS: Record<string, string> = {
+  cucina: 'Dispensa cucina',
+  report: 'Chiusura di turno',
+  utenti: 'Account e permessi',
+  report_turno: 'Vendite del turno',
+};
+
 export const Navbar: React.FC = () => {
   const {
     currentUser,
@@ -32,6 +42,7 @@ export const Navbar: React.FC = () => {
     setActiveView,
     profile,
     lowStockItems,
+    criticalStockItems,
     tables,
     wifiConnected,
     syncDevicesCount,
@@ -44,6 +55,7 @@ export const Navbar: React.FC = () => {
   const [showSyncModal, setShowSyncModal] = useState(false);
   const [showChangePasswordModal, setShowChangePasswordModal] = useState(false);
   const [showMenu, setShowMenu] = useState(false);
+  const [showMoreSheet, setShowMoreSheet] = useState(false);
 
   if (!currentUser) return null;
 
@@ -77,7 +89,7 @@ export const Navbar: React.FC = () => {
       id: 'magazzino',
       label: 'Magazzino',
       icon: <Package className="w-4 h-4" />,
-      badge: lowStockItems.length,
+      badge: criticalStockItems.length,
       visible: permissions.canAccessMagazzino,
     },
     {
@@ -102,6 +114,11 @@ export const Navbar: React.FC = () => {
   ];
 
   const visibleItems = navItems.filter((i) => i.visible);
+
+  // 📱 Barra mobile semplificata: 4 voci principali + "Altro"
+  const PRIMARY_IDS: ActiveView[] = ['home', 'tavoli', 'cassa', 'magazzino'];
+  const primaryItems = visibleItems.filter((i) => PRIMARY_IDS.includes(i.id));
+  const moreItems = visibleItems.filter((i) => !PRIMARY_IDS.includes(i.id));
 
   const goTo = (view: ActiveView) => {
     setActiveView(view);
@@ -328,16 +345,20 @@ export const Navbar: React.FC = () => {
         </div>
       </header>
 
-      {/* ══ Barra di navigazione inferiore (mobile) ══ */}
+      {/* ══ Barra di navigazione inferiore (mobile) ══
+         .MAX 5 VOCI: Home · Tavoli · Cassa · Magazzino · Altro
+          Le schermate secondarie (Cucina, Report, Personale) stanno
+          nel foglio "Altro": la barra era troppo affollata e gli
+          impiegati non trovavano le cose. */}
       <nav className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-ink-900/95 backdrop-blur-md border-t border-ink-700 safe-b safe-x">
-        <div className="flex items-stretch overflow-x-auto scrollbar-none">
-          {visibleItems.map((item) => {
+        <div className="flex items-stretch">
+          {primaryItems.map((item) => {
             const isActive = activeView === item.id;
             return (
               <button
                 key={item.id}
                 onClick={() => goTo(item.id)}
-                className={`relative flex-1 min-w-[64px] flex flex-col items-center justify-center gap-1 py-2.5 transition-colors ${
+                className={`relative flex-1 min-w-[56px] flex flex-col items-center justify-center gap-1 py-2.5 transition-colors ${
                   isActive ? 'text-brand-300' : 'text-mist-500'
                 }`}
               >
@@ -356,11 +377,92 @@ export const Navbar: React.FC = () => {
               </button>
             );
           })}
+
+          {/* Voce "Altro" → foglio con le schermate secondarie */}
+          <button
+            onClick={() => setShowMoreSheet(true)}
+            className={`relative flex-1 min-w-[56px] flex flex-col items-center justify-center gap-1 py-2.5 transition-colors ${
+              moreItems.some((i) => i.id === activeView)
+                ? 'text-brand-300'
+                : 'text-mist-500'
+            }`}
+          >
+            {moreItems.some((i) => i.id === activeView) && (
+              <span className="absolute top-0 left-1/2 -translate-x-1/2 h-0.5 w-8 rounded-b-full bg-brand-400" />
+            )}
+            <MoreHorizontal className="w-4 h-4" />
+            <span className="text-[10px] font-semibold">Altro</span>
+          </button>
         </div>
       </nav>
 
       {/* Spazio per la barra inferiore */}
       <div className="md:hidden bottom-nav-space" />
+
+      {/* ══ Foglio "Altro" (schermate secondarie) ══ */}
+      {showMoreSheet && (
+        <>
+          <div
+            className="md:hidden fixed inset-0 z-50 bg-ink-950/80 backdrop-blur-sm"
+            onClick={() => setShowMoreSheet(false)}
+          />
+          <div className="md:hidden fixed bottom-0 inset-x-0 z-50 animate-slideUp">
+            <div className="surface rounded-t-2xl p-4 safe-b shadow-2xl">
+              <div className="w-10 h-1 rounded-full bg-ink-600 mx-auto mb-3" />
+              <div className="text-xs font-bold text-mist-300 mb-3 px-1">
+                Altre schermate
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                {moreItems.map((item) => (
+                  <button
+                    key={item.id}
+                    onClick={() => {
+                      setShowMoreSheet(false);
+                      goTo(item.id);
+                    }}
+                    className={`flex items-center gap-2.5 rounded-xl border px-3 py-3 text-left transition-colors ${
+                      activeView === item.id
+                        ? 'border-brand-500/40 bg-brand-500/10'
+                        : 'border-ink-700 bg-ink-900 hover:border-ink-600'
+                    }`}
+                  >
+                    <span
+                      className={
+                        activeView === item.id ? 'text-brand-300' : 'text-mist-400'
+                      }
+                    >
+                      {item.icon}
+                    </span>
+                    <span className="min-w-0">
+                      <span className="block text-xs font-bold text-mist-100 truncate">
+                        {item.label}
+                      </span>
+                      <span className="block text-[10px] text-mist-500 truncate">
+                        {MORE_DESCRIPTIONS[item.id] || ''}
+                      </span>
+                    </span>
+                    {item.badge !== undefined && item.badge > 0 && (
+                      <span className="ml-auto text-[10px] font-mono px-1.5 py-0.5 rounded bg-rose-600/20 text-rose-400">
+                        {item.badge}
+                      </span>
+                    )}
+                  </button>
+                ))}
+              </div>
+              <button
+                onClick={() => {
+                  setShowMoreSheet(false);
+                  goTo('impostazioni');
+                }}
+                className="mt-3 w-full rounded-xl border border-ink-700 bg-ink-900 px-3 py-3 flex items-center gap-2.5 text-left"
+              >
+                <Settings className="w-4 h-4 text-mist-400" />
+                <span className="text-xs font-bold text-mist-100">Impostazioni</span>
+              </button>
+            </div>
+          </div>
+        </>
+      )}
 
       {/* Modali */}
       {showBackupModal && <BackupModal onClose={() => setShowBackupModal(false)} />}
