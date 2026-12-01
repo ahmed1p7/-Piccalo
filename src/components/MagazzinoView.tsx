@@ -974,12 +974,15 @@ export const MagazzinoView: React.FC = () => {
    */
   const handleImportCatalog = () => {
     const added = importCatalog(CATALOGO_GENERATO);
+    const bar = CATALOGO_GENERATO.filter((c) => c.depot === 'bar').length;
+    const cucina = CATALOGO_GENERATO.length - bar;
     setImportMsg(
       added > 0
-        ? `✅ ${added} prodotti importati nel magazzino.`
+        ? `✅ ${added} prodotti importati (${bar} bar · ${cucina} cucina). ` +
+          `Le quantità sono quelle d'ordine abituale: usa "Inventario fisico" per allinearle alla scorta reale.`
         : 'Tutti i prodotti del catalogo sono già presenti.'
     );
-    setTimeout(() => setImportMsg(''), 4000);
+    setTimeout(() => setImportMsg(''), 8000);
   };
 
   /** Apre il modulo per un nuovo articolo (magazzino = tab selezionato). */

@@ -4,11 +4,11 @@
 
 ---
 
-## 📦 النسخة الحالية: Sea POS 1.7.0
+## 📦 النسخة الحالية: Sea POS 1.7.1
 
 | | |
 |---|---|
-| ملف APK | `Sea-POS.apk` (داخل مجلد `output`) أو مباشرة: <https://github.com/ahmed1p7/-Piccalo/releases/download/v1.7.0/Sea-POS.apk> |
+| ملف APK | `Sea-POS.apk` (داخل مجلد `output`) أو مباشرة: <https://github.com/ahmed1p7/-Piccalo/releases/download/v1.7.1/Sea-POS.apk> |
 | نسخة ثابتة | <https://github.com/ahmed1p7/-Piccalo/releases/download/latest/Sea-POS.apk> |
 | تطبيق الويب (PWA) | <https://ahmed1p7.github.io/-Piccalo/> |
 | الحد الأدنى | Android 7.0+ · حزمة `com.sea.pos` |
@@ -293,6 +293,28 @@ Cassa · Tavoli · Cucina · Bar · Magazzino · Report · Personale · Backup.
 وبفئته) وبتقدر تستوردها من **Magazzino → Importa catalogo** بدون ما يمسّ
 المواد الموجودة أصلاً.
 
+## 📦 الإصدار 1.7.1 — كتالوج كل منتجات المطعم من ملف الفو Supplier
+
+### شو صار؟
+من ملف **«Foglio ordini fornitori»** (اللي بعتّه) تم استخراج **202 منتج** كاملة:
+
+| | |
+|---|---|
+| **مخزن البار** | **66** منتج (نبيذ، جعة، كحول، قهوة، مشروبات، مياه، آيس كريم) |
+| **مخزن المطبخ** | **136** منتج (مواد أولية، مجمدات، لحوم، أجبان، تغليف، منظفات) |
+| **المورّدين** | 14 مورّد (MARZO SRL, CDP IMPORT, BINDI - Mondo Freezer, MACELLERIA DA VITO, BEVERAGE ADRIATICA, CEREALIA, CIRIMANNU, GEL GROSS, LA FONTE, MARTI FRANCESCO, FIORILLO, PAUSA CAFFE, MONOCENTER, ANDREA MACELLERIA) |
+
+كل منتج إجبار عليه: **الاسم، الوحدة (pz/kg/lt/conf)، المورّد، وكمية الطلب المعتادة**
+(هيك الـ 50 منتج اللي ما إلهم كمية، بتضل «Quantità da verificare»).
+
+### كيف بستوردهم بالتطبيق؟
+1. **Magazzino** → زر **⬇️ Importa catalogo** (جنب «Nuovo Articolo»)
+2. بتطلع رسالة: «✅ 202 prodotti importati (66 bar · 136 cucina)»
+3. بعدها روح ل tab **Inventario fisico** وعدّل الجياكنز حسب الموجود فعلياً عندك
+4. tab **Ordini** بيطلعلك القائمة مقسّمة **حسب المورّد** مع الكمية المعتادة جاهزة للنسخ
+
+> ⚠️ المنتجات الموجودة أصلاً **ما بتتغير** — الاستيراد بيضيف الناقص بس.
+
 ## 🛡️ الإصدار 1.6.0 — إصلاح فقدان البيانات + تقسيم الفاتورة + تصميم جديد
 
 ### 1) 🐛 فقدان البيانات عند التحديث — تم حل السبب الجذري
@@ -433,7 +455,7 @@ Cassa · Tavoli · Cucina · Bar · Magazzino · Report · Personale · Backup.
 
 **الخطوة 1 — حدّث كل الأجهزة على 1.4.0**
 افتح التطبيق على كل جوال → إشعار التحديث → **Installa ora**.
-(أو نزّل: <https://github.com/ahmed1p7/-Piccalo/releases/download/v1.7.0/Sea-POS.apk>)
+(أو نزّل: <https://github.com/ahmed1p7/-Piccalo/releases/download/v1.7.1/Sea-POS.apk>)
 
 **الخطوة 2 — اختر مسار الاسترجاع**
 

@@ -145,6 +145,7 @@ export interface CatalogEntry {
   sellPrice?: number;
   costPrice?: number;
   supplier?: string;
+  notes?: string;
 }
 
 export type PaymentMethod = 'contanti' | 'carta' | 'misto';
