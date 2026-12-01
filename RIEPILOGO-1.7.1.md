@@ -73,3 +73,22 @@ per rigenerarlo dopo un nuovo foglio basta rieseguire lo script.
 - `tests/tests_split_bill.py` → **16/16** ✅
 - `tests/tests_cassa_flow.py` → **31/31** ✅
 - typecheck `npx tsc --noEmit` → 0 errori ✅
+
+---
+
+## ✅ Verifica del pacchetto pubblicato
+
+| | |
+|---|---|
+| Release | `v1.7.1` · **Sea POS 1.7.1** |
+| File | `Sea-POS.apk` · **3.634.906 byte** |
+| `package` | `com.sea.pos` |
+| `versionName` / `versionCode` | `1.7.1` / **10701** |
+| Firma | APK Signature Scheme **v2** |
+| Certificato SHA-256 | `5328a8c67ec8e8806a27cf200b4b9a6215d5393dfd4c532eddba99c0e9593629` |
+| Soggetto | `CN=Sea POS, OU=Mobile, O=Sea POS, L=Napoli, C=IT` |
+| Validità | 2026-11-07 → 2056-10-30 |
+| SHA-256 APK | `8ce8ee1f4e6c51fb8cc07824468e9106ba3b36f4cf636fd8da20754337e15520` |
+
+Il certificato è **identico a quello di 1.7.0**: l'APK si installa sopra
+l'app già presente **senza disinstallare e senza perdere dati**.
