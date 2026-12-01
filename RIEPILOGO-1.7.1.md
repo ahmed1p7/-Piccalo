@@ -88,7 +88,12 @@ per rigenerarlo dopo un nuovo foglio basta rieseguire lo script.
 | Certificato SHA-256 | `5328a8c67ec8e8806a27cf200b4b9a6215d5393dfd4c532eddba99c0e9593629` |
 | Soggetto | `CN=Sea POS, OU=Mobile, O=Sea POS, L=Napoli, C=IT` |
 | Validità | 2026-11-07 → 2056-10-30 |
-| SHA-256 APK | `8ce8ee1f4e6c51fb8cc07824468e9106ba3b36f4cf636fd8da20754337e15520` |
+| SHA-256 APK | `a91695616c94eb0183004b4c81bb64f0fcdca2e8ce9c97dd0b62aaf7398918a9` |
 
 Il certificato è **identico a quello di 1.7.0**: l'APK si installa sopra
 l'app già presente **senza disinstallare e senza perdere dati**.
+
+> 🔒 Da questa versione in poi il rilascio con numero di versione è
+> **immutabile**: se la versione è già pubblicata, un push successivo non
+> ne sovrascrive l'APK (così lo SHA-256 pubblicato resta valido per sempre).
+> Il tag `latest` continua invece a ricevere l'ultima build.

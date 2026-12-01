@@ -210,8 +210,29 @@ jobs:
       # ── Rilascio con numero di versione (quello che l'app cerca) ──
       #    L'app interroga l'API di GitHub (che invia le intestazioni CORS)
       #    e cerca il rilascio con il tag di versione più alto.
+      #
+      #    🔒 Il rilascio con numero di versione è IMMUTABILE: se esiste già
+      #    (per esempio quando si fa un push solo di documentazione), non viene
+      #    sovrascritto. Così l'APK pubblicato per una versione resta sempre
+      #    quello verificato, con lo stesso SHA-256.
+      #    Il rilascio "latest" invece continua a essere aggiornato ogni volta.
+      - name: 🔎 Il rilascio con numero di versione esiste già?
+        id: relcheck
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v${{ steps.collect.outputs.version }}"
+          N=$(gh api "repos/${{ github.repository }}/releases/tags/$TAG" --jq '.assets | length' 2>/dev/null || echo "")
+          if [ -n "$N" ] && [ "$N" != "0" ]; then
+            echo "🔒 Il rilascio $TAG esiste già con $N asset → non lo sovrascrivo"
+            echo "skip=true" >> $GITHUB_OUTPUT
+          else
+            echo "🚀 Il rilascio $TAG non esiste (o non ha asset) → lo pubblico"
+            echo "skip=false" >> $GITHUB_OUTPUT
+          fi
+
       - name: 🚀 Publish release v${{ steps.collect.outputs.version }}
-        if: always() && hashFiles('apk-output/Sea-POS.apk') != ''
+        if: always() && hashFiles('apk-output/Sea-POS.apk') != '' && steps.relcheck.outputs.skip != 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.collect.outputs.version }}
